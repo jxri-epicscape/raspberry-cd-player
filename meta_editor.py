@@ -31,7 +31,7 @@ LIBRARY_JSON   = os.path.join(MUSIC_DIR, "library.json")
 
 # ── Rip state (single global, one rip at a time) ──────────────────────────────
 _rip_lock   = threading.Lock()
-_rip_status = {"running": False, "ripped": 0, "total": 0,
+_rip_status = {"running": False, "ripped": 0, "current": 0, "total": 0,
                "done": False, "error": "", "vault_dir": ""}
 os.makedirs(CACHE_DIR, exist_ok=True)
 try:
@@ -254,6 +254,72 @@ def vault_files(key: str) -> list:
     )
 
 
+# ── MP3 / data-disc copy ──────────────────────────────────────────────────────
+DATA_MOUNT = "/mnt/cdrom"
+DATA_EXTS  = {".mp3", ".flac", ".ogg", ".m4a", ".wav", ".aac", ".wma"}
+
+
+def _disc_label() -> str:
+    """Filesystem/volume label of the disc (e.g. UDF/ISO name), or ''."""
+    try:
+        return subprocess.run(
+            ["sudo", "blkid", "-o", "value", "-s", "LABEL", "/dev/sr0"],
+            capture_output=True, text=True, timeout=6
+        ).stdout.strip()
+    except Exception:
+        return ""
+
+
+def data_disc_files() -> list:
+    """If a data/MP3 disc is present, ensure it's mounted and return its audio
+    file paths. Returns [] for an audio CD or an empty drive."""
+    if not os.path.ismount(DATA_MOUNT):
+        # Mount read-only, but only if the disc actually has a filesystem
+        try:
+            has_fs = subprocess.run(["sudo", "blkid", "/dev/sr0"],
+                                    capture_output=True, timeout=6).returncode == 0
+        except Exception:
+            has_fs = False
+        if has_fs:
+            try:
+                subprocess.run(["sudo", "/bin/mount", "/dev/sr0", DATA_MOUNT],
+                               timeout=12, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+    if not os.path.ismount(DATA_MOUNT):
+        return []
+    out = []
+    for root, _dirs, files in os.walk(DATA_MOUNT):
+        for fn in sorted(files):
+            if os.path.splitext(fn)[1].lower() in DATA_EXTS:
+                out.append(os.path.join(root, fn))
+    return sorted(out)
+
+
+def _do_copy(dest_dir: str, files: list):
+    """Background thread: copy data-disc files into the library (no re-encode)."""
+    global _rip_status
+
+    def _set(**kw):
+        with _rip_lock:
+            _rip_status.update(kw)
+
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+        for i, src in enumerate(files):
+            with _rip_lock:
+                if not _rip_status["running"]:
+                    break
+            _set(current=i + 1)
+            shutil.copy2(src, os.path.join(dest_dir, os.path.basename(src)))
+            _set(ripped=i + 1)
+        invalidate_library()
+        _set(done=True, running=False)
+    except Exception as exc:
+        _set(error=str(exc), done=True, running=False)
+
+
 def _do_rip(vault_dir: str, num_tracks: int):
     """Background thread: rip using MPV (lenient with damaged discs).
     MPV already plays problem CDs successfully — so we capture its output
@@ -278,6 +344,7 @@ def _do_rip(vault_dir: str, num_tracks: int):
             with _rip_lock:
                 if not _rip_status["running"]:
                     break
+            _set(current=track + 1)   # mark which track is being read NOW
 
             wav_path = os.path.join(vault_dir, f"track{track+1:02d}.wav")
             mp3_path = os.path.join(vault_dir, f"track{track+1:02d}.mp3")
@@ -292,7 +359,7 @@ def _do_rip(vault_dir: str, num_tracks: int):
                     r = subprocess.run(
                         ["cdparanoia", "-Z", "-d", "/dev/sr0",
                          str(track + 1), wav_path],
-                        timeout=90,
+                        timeout=180,   # long tracks (e.g. 10+ min) need > 90s at ~6.5x
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     )
                     ripped_ok = os.path.exists(wav_path) and os.path.getsize(wav_path) > 4096
@@ -309,7 +376,7 @@ def _do_rip(vault_dir: str, num_tracks: int):
                          "--no-video", "--no-terminal", "--no-cache",
                          "--ao=pcm", f"--ao-pcm-file={wav_path}",
                          f"--chapter={track}-{track}"],
-                        timeout=90,
+                        timeout=180,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     )
                     ripped_ok = os.path.exists(wav_path) and os.path.getsize(wav_path) > 4096
@@ -482,8 +549,14 @@ def editor_page(cddb_id: str, disc: dict, msg: str = "") -> bytes:
       <input type="file" name="art" accept="image/*" {disabled}>
     </div>
 
-    <label>Tracks — one title per line</label>
-    <textarea name="tracks" {disabled}>{e(tracks_text)}</textarea>
+    <label style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <span>Tracks — one title per line</span>
+      <button class="reset" type="button" onclick="cleanTracks()" {disabled}
+              style="flex:0;font-size:12px;padding:5px 12px;font-weight:normal">
+        🧹 Clean text
+      </button>
+    </label>
+    <textarea id="tracks-ta" name="tracks" {disabled}>{e(tracks_text)}</textarea>
 
     <div class="btns">
       <button class="save" type="submit" {disabled}>💾 Save</button>
@@ -491,11 +564,136 @@ def editor_page(cddb_id: str, disc: dict, msg: str = "") -> bytes:
     </div>
   </form>
   {art_search_panel(disc['artist'], disc['album'], {"cddb_id": cddb_id}) if cddb_id else ""}
+<script>
+function cleanTracks() {{
+  var ta = document.getElementById('tracks-ta');
+  var lines = ta.value.split('\\n');
+  var cleaned = [];
+  for (var i = 0; i < lines.length; i++) {{
+    var line = lines[i];
+    if (!line.trim()) continue;
+
+    // 1. Remove tab and everything after (e.g. "Title\\tArtist, Credits")
+    line = line.replace(/\\t.*$/, '');
+    line = line.trim();
+    if (!line) continue;
+
+    // 2. Remove leading track numbers: "1.", "1)", "1 -", "(1)", "[1]", "01.", etc.
+    line = line.replace(/^\\(?\\[?\\d+[.)\\]:\\-\\s]+\\)?\\]?\\s*/, '');
+
+    // 3. Remove leading bullets / symbols: •  ·  –  —  *  -  »  ►  →  ▶
+    line = line.replace(/^[•·\\-\\*–—►▶→»≫]+\\s*/, '');
+
+    // 4. Strip surrounding quotes — straight (") or curly (“ ”)
+    if (/^["\\u201C\\u201D]/.test(line) && /["\\u201C\\u201D]$/.test(line)) {{
+      line = line.slice(1, -1).trim();
+    }}
+
+    // 5. Remove parenthetical annotations that contain keywords:
+    //    (from …)  (featuring …)  (feat. …)  (with …)
+    //    Loop up to 5× so nested parens like (from Album (year)) are fully removed.
+    for (var p = 0; p < 5; p++) {{
+      var prev = line;
+      line = line.replace(/\\s*\\([^()]*\\bfrom\\b[^()]*(?:\\([^()]*\\)[^()]*)*\\)/gi, '');
+      line = line.replace(/\\s*\\([^()]*\\bfeat(?:uring)?\\.?\\b[^()]*(?:\\([^()]*\\)[^()]*)*\\)/gi, '');
+      line = line.replace(/\\s*\\([^()]*\\bwith\\s+\\w[^()]*(?:\\([^()]*\\)[^()]*)*\\)/gi, '');
+      if (line === prev) break;
+    }}
+
+    // 6. Remove trailing duration: "3:45"  "(3:45)"  "[3:45]"
+    line = line.replace(/\\s+[\\(\\[]?\\d{{1,2}}:\\d{{2}}[\\)\\]]?\\s*$/, '');
+
+    // 7. Remove trailing stray punctuation
+    line = line.replace(/[\\s,.\\-]+$/, '').trim();
+    if (!line) continue;
+
+    // 8. ALL CAPS → Title Case (use toLowerCase comparison — works for Finnish etc.)
+    if (line === line.toUpperCase() && line !== line.toLowerCase()) {{
+      line = line.toLowerCase().replace(/(^|[\\s\\-\\/])\\S/g, function(c) {{
+        return c.toUpperCase();
+      }});
+    }}
+    cleaned.push(line);
+  }}
+  ta.value = cleaned.join('\\n');
+}}
+</script>
 """)
+
+
+def _mp3_disc_page(files: list) -> bytes:
+    """Rip page variant for a data/MP3 disc — copy files into the Library."""
+    e     = html.escape
+    n     = len(files)
+    label = _disc_label()
+    flist = "".join(f"<li>{e(os.path.basename(f))}</li>" for f in files[:40])
+    more  = f"<li style='color:#666'>… and {n-40} more</li>" if n > 40 else ""
+
+    progress_ui = """
+    <div id="prog-box" style="display:none" class="section">
+      <h3>Copying…</h3>
+      <div style="background:#333;border-radius:4px;height:12px;margin:8px 0">
+        <div id="prog-bar" style="background:#ffa500;height:12px;border-radius:4px;width:0%"></div>
+      </div>
+      <p id="prog-txt" style="color:#aaa;font-size:13px"></p>
+      <p id="prog-err" style="color:#f44"></p>
+    </div>
+    <script>
+    var polling=false;
+    function poll(){
+      fetch('/rip/status').then(r=>r.json()).then(d=>{
+        var box=document.getElementById('prog-box'); box.style.display='block';
+        var cur=d.current||0;
+        var pct=d.total>0?Math.round(d.ripped/d.total*100):0;
+        document.getElementById('prog-bar').style.width=pct+'%';
+        document.getElementById('prog-txt').textContent=(cur>d.ripped)
+          ? 'Copying file '+cur+' of '+d.total+'…  ('+d.ripped+' done)'
+          : d.ripped+' / '+d.total+' copied ('+pct+'%)';
+        if(d.error) document.getElementById('prog-err').textContent='Error: '+d.error;
+        if(!d.done){ setTimeout(poll,1500); }
+        else {
+          document.getElementById('prog-txt').textContent=
+            d.error ? 'Failed after '+d.ripped+' files' : 'Done! Copied '+d.ripped+' files — see the Library tab.';
+          document.getElementById('prog-bar').style.background=d.error?'#f44':'#4caf50';
+        }
+      }).catch(()=>{ if(polling) setTimeout(poll,3000); });
+    }
+    fetch('/rip/status').then(r=>r.json()).then(d=>{ if(d.running){ polling=true; poll(); } });
+    var f=document.getElementById('copyform');
+    if(f) f.addEventListener('submit',function(){ polling=true; setTimeout(poll,800); });
+    </script>"""
+
+    return page(f"""
+  <h1>Copy MP3 Disc</h1>
+  <p class="sub">This is a data / MP3 disc — copy its files straight into your Library.</p>
+  <div class="section">
+    <h3>Disc contents — {n} audio files</h3>
+    <ul class="file-list" style="font-size:12px">{flist}{more}</ul>
+  </div>
+  <div class="section">
+    <h3>Copy to Library</h3>
+    <form method="post" action="/rip" id="copyform">
+      <input type="hidden" name="action" value="copy_data">
+      <label>Artist</label>
+      <input type="text" name="artist" placeholder="e.g. Stephen King" required>
+      <label>Album</label>
+      <input type="text" name="album" value="{e(label)}" placeholder="Album title" required>
+      <div class="btns">
+        <button class="save" type="submit">Copy {n} files to Library</button>
+      </div>
+    </form>
+    {progress_ui}
+  </div>
+""", active="rip")
 
 
 def rip_page() -> bytes:
     """HTML page for vault ripping."""
+    # A data/MP3 disc is copied (not audio-ripped) — show that flow instead.
+    dfiles = data_disc_files()
+    if dfiles:
+        return _mp3_disc_page(dfiles)
+
     e       = html.escape
     key     = current_vault_key()
     cddb_id = current_cddb_id()
@@ -556,10 +754,13 @@ def rip_page() -> bytes:
       fetch('/rip/status').then(r=>r.json()).then(d=>{
         var box=document.getElementById('prog-box');
         box.style.display='block';
+        var cur = d.current || 0;
         var pct = d.total>0 ? Math.round(d.ripped/d.total*100) : 0;
         document.getElementById('prog-bar').style.width=pct+'%';
-        document.getElementById('prog-txt').textContent=
-          'Track '+d.ripped+' / '+d.total+' ('+pct+'%)';
+        // Show the track being READ now (moves immediately) — not just completed count.
+        document.getElementById('prog-txt').textContent = (cur > d.ripped)
+          ? 'Reading track '+cur+' of '+d.total+'…  ('+d.ripped+' saved)'
+          : d.ripped+' / '+d.total+' saved ('+pct+'%)';
         if(d.error) document.getElementById('prog-err').textContent='Error: '+d.error;
         if(!d.done){ setTimeout(poll,2000); }
         else {
@@ -854,8 +1055,9 @@ class Handler(BaseHTTPRequestHandler):
                     with _rip_lock:
                         if not _rip_status["running"]:
                             _rip_status.update({
-                                "running": True, "ripped": 0, "total": num_tr,
-                                "done": False, "error": "", "vault_dir": vault_dir,
+                                "running": True, "ripped": 0, "current": 0,
+                                "total": num_tr, "done": False, "error": "",
+                                "vault_dir": vault_dir,
                             })
                             t = threading.Thread(
                                 target=_do_rip, args=(vault_dir, num_tr), daemon=True)
@@ -866,6 +1068,21 @@ class Handler(BaseHTTPRequestHandler):
                     vault_dir = os.path.join(CD_VAULT, key)
                     if os.path.isdir(vault_dir):
                         shutil.rmtree(vault_dir)
+            elif action == "copy_data":
+                artist = field("artist") or "Unknown Artist"
+                album  = field("album")  or "MP3 Disc"
+                dest   = self._safe_path(artist, album)
+                files  = data_disc_files()
+                if dest and files:
+                    with _rip_lock:
+                        if not _rip_status["running"]:
+                            _rip_status.update({
+                                "running": True, "ripped": 0, "current": 0,
+                                "total": len(files), "done": False, "error": "",
+                                "vault_dir": dest,
+                            })
+                            threading.Thread(target=_do_copy, args=(dest, files),
+                                             daemon=True).start()
             self._redirect("/rip")
             return
 

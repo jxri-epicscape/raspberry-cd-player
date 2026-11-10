@@ -1,0 +1,26 @@
+[Unit]
+Description=MPV IPC Audio Daemon (HiFiBerry)
+After=sound.target
+Wants=sound.target
+
+[Service]
+Type=simple
+User=jxri
+Group=jxri
+ExecStart=/usr/bin/mpv \
+  --idle=yes \
+  --no-video \
+  --input-ipc-server=/tmp/mpv_ipc.sock \
+  --audio-device=alsa/plughw:CARD=sndrpihifiberry,DEV=0 \
+  --gapless-audio=yes \
+  --prefetch-playlist=yes \
+  --cache=no \
+  --demuxer-max-bytes=2MiB \
+  --demuxer-max-back-bytes=2MiB \
+  --demuxer-readahead-secs=5
+Environment=HOME=/home/jxri
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
