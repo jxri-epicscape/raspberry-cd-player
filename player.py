@@ -4,6 +4,7 @@ player.py — MPV IPC controller for HiFiBerry.
 Optimised for Debian Trixie + MPV 0.40.
 """
 
+import glob as _glob
 import json
 import logging
 import os
@@ -16,6 +17,16 @@ log = logging.getLogger("player")
 
 IPC_SOCKET = "/tmp/mpv_ipc.sock"
 
+
+def _find_cdrom() -> str:
+    """Resolve the CD-ROM device: /dev/cdrom symlink → first /dev/sr* → /dev/sr0."""
+    if os.path.exists("/dev/cdrom"):
+        return "/dev/cdrom"
+    devices = sorted(_glob.glob("/dev/sr*"))
+    if devices:
+        return devices[0]
+    return "/dev/sr0"
+
 VOLUME_STEP = 5   # percent per button press
 VOLUME_MIN  = 0
 VOLUME_MAX  = 100
@@ -27,10 +38,25 @@ class Player:
         self._lock  = threading.Lock()
         self._req_id = 0
         self._volume = 85   # default; synced from MPV on first get
-        self._cd_loaded = False  # True once cdda:///dev/sr0 is loaded
+        self._cd_loaded = False  # True once cdda:///dev/cdrom is loaded
+        self._bt_mode   = False  # True while Bluetooth is active (skip DAC watchdog)
 
         log.info("Initialising player (waiting for MPV IPC socket)…")
         self._connect_ipc()
+        self.restore_alsa_volume()
+
+        self._watchdog = threading.Thread(target=self._dac_watchdog, daemon=True, name="dac-watchdog")
+        self._watchdog.start()
+
+    def _dac_watchdog(self):
+        """Restore DAC to full every 10 s unless BT mode owns the hardware volume."""
+        while True:
+            time.sleep(10)
+            if not self._bt_mode:
+                dac = self.get_alsa_volume()
+                if dac < 95:   # anything below 95 % is wrong during normal playback
+                    log.warning("DAC volume dropped to %d %% — restoring to full", dac)
+                    self.restore_alsa_volume()
 
     # ── IPC connection ────────────────────────────────────────────────────────
     def _connect_ipc(self):
@@ -89,8 +115,9 @@ class Player:
             # Load the whole disc once; each track is exposed as a chapter.
             # Navigate with set_property chapter (0-based index).
             if not self._cd_loaded:
-                log.info("Loading CD disc (cdda:///dev/sr0)")
-                self._send(["loadfile", "cdda:///dev/sr0", "replace"])
+                device = _find_cdrom()
+                log.info("Loading CD disc (cdda://%s)", device)
+                self._send(["loadfile", f"cdda://{device}", "replace"])
                 self._send(["set_property", "pause", False])
                 self._cd_loaded = True
                 # If starting from a track other than 1, wait for disc open
@@ -160,7 +187,7 @@ class Player:
             return res.get("data") is True
         return True
 
-    # ── Volume ────────────────────────────────────────────────────────────────
+    # ── Volume (MPV internal — used for CD / library playback) ───────────────
     def get_volume(self) -> int:
         res = self._send(["get_property", "volume"])
         if res and res.get("error") == "success":
@@ -178,6 +205,57 @@ class Player:
 
     def volume_down(self):
         self.set_volume(self.get_volume() - VOLUME_STEP)
+
+    # ── ALSA hardware volume — used for Bluetooth playback ───────────────────
+    # BT audio (bluealsa-aplay) bypasses MPV entirely, so MPV's volume knob
+    # has no effect.  Instead we control the DAC hardware directly via amixer.
+    # DAC Playback Volume: numid=1, range 0-240 (240 = 0 dB, 0 = mute/-120 dB).
+
+    # Use hw: device name — bypasses PipeWire which blocks writes via sysdefault:/card-index.
+    _ALSA_DEV   = "hw:sndrpihifiberry"
+    _ALSA_NUMID = "1"
+
+    def get_alsa_volume(self) -> int:
+        """Return current DAC volume as 0-100 %."""
+        import subprocess, re
+        try:
+            out = subprocess.run(
+                ["amixer", "-D", self._ALSA_DEV, "cget", f"numid={self._ALSA_NUMID}"],
+                capture_output=True, text=True, timeout=3
+            ).stdout
+            m = re.search(r":\s+values=(\d+)", out)   # match ': values=240' not 'values=2' in type descriptor
+            if m:
+                return round(int(m.group(1)) * 100 / 240)
+        except Exception as e:
+            log.debug("get_alsa_volume: %s", e)
+        return 80
+
+    def set_alsa_volume(self, pct: int):
+        """Set DAC hardware volume (0-100 %).
+
+        The DAC uses a dB scale (step 0.50 dB, 0 = mute/-120 dB, 240 = 0 dB).
+        A purely linear pct→DAC mapping feels very compressed — 80 % would land
+        at −24 dB (too quiet).  Instead we map 0-100 % linearly in dB over a
+        60 dB window so that 80 % ≈ −12 dB (loud) and 100 % = 0 dB (full).
+          dac = 120 + round(pct × 1.2)   (pct > 0)
+          dac = 0                          (pct == 0, hard mute)
+        """
+        import subprocess
+        pct = max(0, min(100, pct))
+        dac = 0 if pct == 0 else max(1, round(120 + pct * 1.2))
+        try:
+            subprocess.run(
+                ["amixer", "-D", self._ALSA_DEV, "cset",
+                 f"numid={self._ALSA_NUMID}", f"{dac},{dac}"],
+                capture_output=True, timeout=3
+            )
+            log.debug("ALSA volume → %d %% (dac=%d)", pct, dac)
+        except Exception as e:
+            log.debug("set_alsa_volume: %s", e)
+
+    def restore_alsa_volume(self):
+        """Restore DAC to full volume (0 dB) so MPV's own level is unaffected."""
+        self.set_alsa_volume(100)
 
     # ── Cleanup ───────────────────────────────────────────────────────────────
     def quit(self):

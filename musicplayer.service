@@ -1,0 +1,28 @@
+[Unit]
+Description=HiFiBerry Bit-Perfect Music Player
+After=sound.target local-fs.target mpv.service
+Wants=sound.target
+Requires=mpv.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=jxri
+Group=jxri
+WorkingDirectory=/opt/musicplayer
+ExecStart=/usr/bin/python3 /opt/musicplayer/main.py
+SupplementaryGroups=audio video render input cdrom
+Environment=SDL_VIDEODRIVER=kmsdrm
+Environment=PYTHONUNBUFFERED=1
+Environment=MUSIC_LIBRARY=/home/jxri/music
+Environment=HOME=/home/jxri
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+Nice=-10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=2
+
+[Install]
+WantedBy=multi-user.target

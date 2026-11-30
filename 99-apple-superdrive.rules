@@ -1,0 +1,14 @@
+# Apple USB SuperDrive (A1379) — 05ac:1500
+#
+# The SuperDrive enumerates as /dev/srN but sits in a low-power
+# "Device not ready" state until it receives a vendor-specific SCSI
+# wake-up command (EA 00 00 00 00 00 01). Once woken it reads and
+# ejects discs normally. The wake state is lost on power-down, so it
+# must be re-sent on every boot and every hot-plug.
+#
+# sg_raw is provided by the sg3-utils package:  sudo apt install sg3-utils
+#
+# This rule fires on the SCSI CD block-device 'add' event, which covers
+# both boot-time enumeration and hot-plugging. ATTRS{} matches the USB
+# parent device up the chain.
+ACTION=="add", KERNEL=="sr[0-9]*", SUBSYSTEM=="block", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="1500", RUN+="/usr/bin/sg_raw /dev/%k EA 00 00 00 00 00 01"

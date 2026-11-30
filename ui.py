@@ -15,6 +15,7 @@ Layout (playback screen)
 """
 
 import logging
+import math
 import os
 import io
 import time
@@ -43,8 +44,9 @@ FONT_BOLD_SIZE     = 22
 FONT_NORMAL_SIZE   = 18
 FONT_SMALL_SIZE    = 15
 
-ART_SIZE = (400, 400)
-ART_Y    = 92             # two-line header: artist + album(year)
+ART_SIZE        = (400, 400)
+ART_Y           = 92             # two-line header: artist + album(year)
+BT_DISPLAY_NAME = "HiFiBerry Player"   # matches bluetooth_handler.BT_NAME
 
 TRACK_LIST_Y       = 548
 TRACK_LIST_HEIGHT  = HEIGHT - TRACK_LIST_Y
@@ -224,6 +226,7 @@ class UI:
         paused:        bool,
         position:      float = 0,
         duration:      float = 0,
+        prod_line:     str   = "",
     ):
         self.screen.fill(C_BG)
 
@@ -248,8 +251,14 @@ class UI:
             title = track.get("title", f"Track {current_track + 1}")
             self._draw_text_centered(title, self.font_bold, now_y, C_ACCENT)
 
+        # Production credit line (optional — shifted from MB cache, never on net path)
+        pl_offset = 0
+        if prod_line:
+            self._draw_text_centered(prod_line, self.font_small, now_y + 27, C_SUBTEXT)
+            pl_offset = 20
+
         # ── Progress bar + position dot ──────────────────────────────────────
-        bar_y = now_y + 30
+        bar_y = now_y + 30 + pl_offset
         bar_x = 20
         bar_w = WIDTH - 40
         bar_h = 8
@@ -272,7 +281,7 @@ class UI:
         pygame.draw.circle(self.screen, dot_color, (dot_cx, dot_cy), 5)
 
         # ── Tracklist ─────────────────────────────────────────────────────────
-        tl_y   = TRACK_LIST_Y
+        tl_y   = TRACK_LIST_Y + pl_offset
         pygame.draw.line(self.screen, C_ACCENT, (20, tl_y - 5), (WIDTH - 20, tl_y - 5), 1)
 
         # Auto-scroll to keep current track visible
@@ -297,6 +306,215 @@ class UI:
             self.screen.blit(num_s, (12, y + (row_h - num_s.get_height()) // 2))
             self._draw_text_left(title, self.font_small, 40, y + (row_h - 15) // 2,
                                  color, WIDTH - 55)
+
+        self._draw_message_overlay()
+
+    def draw_bluetooth(self, status: str, device_name: str = "",
+                       volume: int = 0, pending_passkey: str = None,
+                       track_info: dict = None):
+        """Bluetooth A2DP sink screen.
+
+        When pending_passkey is set, shows full-screen passkey confirmation.
+        """
+        self.screen.fill(C_BG)
+
+        # ── Passkey confirmation screen ────────────────────────────────────────
+        if pending_passkey:
+            # Title
+            self._draw_text_centered("Pairing…", self.font_bold, 30, C_ACCENT)
+            pygame.draw.line(self.screen, C_ACCENT, (20, 72), (WIDTH - 20, 72), 1)
+
+            self._draw_text_centered(
+                "Check your phone shows:", self.font_small, 95, C_SUBTEXT
+            )
+
+            # Glow box first, number on top
+            blink   = int(time.time() * 2) % 2 == 0
+            box_col = (55, 95, 175) if blink else (30, 50, 105)
+            pygame.draw.rect(self.screen, box_col,
+                             (30, 120, WIDTH - 60, 125), border_radius=14)
+            pk_surf = pygame.font.Font(None, 120).render(pending_passkey, True, C_WHITE)
+            self.screen.blit(pk_surf, pk_surf.get_rect(center=(WIDTH // 2, 183)))
+
+            # Single instruction — no joystick needed
+            self._draw_text_centered(
+                "If it matches, confirm", self.font_normal, 270, C_TEXT
+            )
+            self._draw_text_centered(
+                "on your phone.", self.font_normal, 305, C_TEXT
+            )
+            self._draw_text_centered(
+                "(Pi has already confirmed)",
+                self.font_small, 345, C_SUBTEXT
+            )
+
+            self._draw_message_overlay()
+            return
+
+        # ── Normal Bluetooth screen ────────────────────────────────────────────
+        self._draw_text_centered("Bluetooth Play", self.font_bold, 20, C_ACCENT)
+        pygame.draw.line(self.screen, C_ACCENT, (20, 60), (WIDTH - 20, 60), 1)
+
+        connected  = (status == "connected")
+        ti         = track_info or {}
+        has_track  = connected and bool(ti.get("title") or ti.get("artist"))
+
+        if has_track:
+            # ── Now-playing layout ─────────────────────────────────────────────
+            y = 82
+
+            # Artist
+            artist = ti.get("artist", "")
+            if artist:
+                self._draw_text_centered(artist, self.font_bold, y, C_WHITE)
+            y += 58          # generous gap after artist
+
+            # Title
+            title = ti.get("title", "")
+            if title:
+                self._draw_text_centered(title, self.font_subtitle, y, C_TEXT)
+            y += 54          # generous gap after title
+
+            # Album
+            album = ti.get("album", "")
+            if album:
+                self._draw_text_centered(album, self.font_normal, y, C_SUBTEXT)
+            y += 46          # generous gap after album
+
+            pygame.draw.line(self.screen, C_PROGRESS,
+                             (20, y), (WIDTH - 20, y), 1)
+            y += 16
+
+            # Progress bar with live-interpolated position
+            dur_ms  = ti.get("duration_ms", 0)
+            pos_ms  = ti.get("pos_ms", 0)
+            polled  = ti.get("polled_at", 0)
+            if ti.get("status") == "playing" and polled:
+                pos_ms = pos_ms + int((time.monotonic() - polled) * 1000)
+            pos_ms  = max(0, min(pos_ms, dur_ms) if dur_ms else pos_ms)
+            frac    = (pos_ms / dur_ms) if dur_ms > 0 else 0.0
+            self._draw_progress_bar(20, y, WIDTH - 40, 8, frac)
+            y += 16
+            pos_s = self._format_seconds(pos_ms / 1000)
+            dur_s = self._format_seconds(dur_ms / 1000)
+            self._draw_text_left(pos_s, self.font_small, 20, y, C_SUBTEXT)
+            dur_surf = self.font_small.render(dur_s, True, C_SUBTEXT)
+            self.screen.blit(dur_surf, (WIDTH - dur_surf.get_width() - 20, y))
+            y += 38
+
+            # Small BT symbol — spine offset left so barbs centre on cx
+            cx, cy   = WIDTH // 2, y + 55
+            ring_col = (60, 120, 210)
+            glow_col = (25, 50, 90)
+            is_playing = (ti.get("status") == "playing")
+            if is_playing:
+                pulse    = 0.5 + 0.5 * math.sin(time.time() * 3.0)
+                r_glow   = int(38 + 8 * pulse)
+                glow_col = (int(20 + 15 * pulse), int(45 + 20 * pulse), int(80 + 30 * pulse))
+            else:
+                r_glow = 40
+            pygame.draw.circle(self.screen, glow_col, (cx, cy), r_glow)
+            pygame.draw.circle(self.screen, ring_col, (cx, cy), 36, 3)
+            bt_h = 26
+            bx   = cx - 6          # shift spine left by half barb-width (12/2)
+            by   = cy - bt_h // 2
+            col_bt = (150, 190, 255)
+            pygame.draw.line(self.screen, col_bt, (bx, by), (bx, by + bt_h), 2)
+            tr = (bx + 12, by + 8);  br = (bx + 12, cy + 8)
+            pygame.draw.line(self.screen, col_bt, (bx, by), tr, 2)
+            pygame.draw.line(self.screen, col_bt, tr, (bx, cy), 2)
+            pygame.draw.line(self.screen, col_bt, (bx, cy), br, 2)
+            pygame.draw.line(self.screen, col_bt, br, (bx, by + bt_h), 2)
+            y = cy + 52
+
+            # Device dot + name
+            dot_col = (80, 200, 80)
+            pygame.draw.circle(self.screen, dot_col, (28, y + 10), 6)
+            self._draw_text_left(device_name or "Connected", self.font_small,
+                                 44, y, C_SUBTEXT)
+            y += 34
+
+        else:
+            # ── Waiting / connected-no-track layout ────────────────────────────
+            cx, cy   = WIDTH // 2, 210
+            ring_col = (60, 120, 210) if connected else (40, 70, 130)
+            glow_col = (25, 50,  90)  if connected else (15, 30,  55)
+            pygame.draw.circle(self.screen, glow_col, (cx, cy), 78)
+            pygame.draw.circle(self.screen, ring_col, (cx, cy), 72, 4)
+            bt_h = 50
+            bx   = cx - 11         # shift spine left by half barb-width (22/2)
+            by   = cy - bt_h // 2
+            col_bt = (150, 190, 255)
+            pygame.draw.line(self.screen, col_bt, (bx, by), (bx, by + bt_h), 3)
+            tr = (bx + 22, by + 15);  br = (bx + 22, cy + 15)
+            pygame.draw.line(self.screen, col_bt, (bx, by), tr, 3)
+            pygame.draw.line(self.screen, col_bt, tr, (bx, cy), 3)
+            pygame.draw.line(self.screen, col_bt, (bx, cy), br, 3)
+            pygame.draw.line(self.screen, col_bt, br, (bx, by + bt_h), 3)
+
+            if status == "unavailable":
+                dot_color   = (200, 60, 60)
+                status_text = "No Bluetooth adapter found"
+            elif connected:
+                dot_color   = (80, 200, 80)
+                status_text = device_name or "Connected"
+            else:
+                blink       = int(time.time() * 1.5) % 2 == 0
+                dot_color   = (120, 150, 200) if blink else (50, 70, 110)
+                status_text = "Waiting for connection…"
+
+            dot_y = 330
+            pygame.draw.circle(self.screen, dot_color, (30, dot_y + 9), 7)
+            self._draw_text_left(status_text, self.font_normal, 48, dot_y, C_TEXT)
+            self._draw_text_centered(
+                f'This device: "{BT_DISPLAY_NAME}"',
+                self.font_small, 370, C_SUBTEXT
+            )
+            y = 415
+
+        # ── Volume bar — inline "Vol ████░░░ 45%" ─────────────────────────────
+        if volume > 0:
+            lbl  = self.font_small.render("Vol", True, C_SUBTEXT)
+            pct  = self.font_small.render(f"{volume}%", True, C_SUBTEXT)
+            th   = lbl.get_height()
+            row_y = max(y + 10, 422)
+            lx   = 20
+            rx   = WIDTH - 20 - pct.get_width()
+            bx   = lx + lbl.get_width() + 6
+            bw   = rx - bx - 6
+            by   = row_y + (th - 6) // 2   # vertically centre the 6 px bar
+            frac = max(0.0, min(1.0, volume / 100))
+            self.screen.blit(lbl, (lx, row_y))
+            self.screen.blit(pct, (rx, row_y))
+            self._draw_progress_bar(bx, by, bw, 6, frac)
+
+        self._draw_message_overlay()
+
+    def draw_power_menu(self, items: List[str], selected: int):
+        """Power submenu: Restart / Shut Down / Cancel.  BACK also cancels."""
+        self.screen.fill(C_BG)
+
+        # Power icon — circle with a line notch at the top
+        cx, cy = WIDTH // 2, 170
+        pygame.draw.circle(self.screen, (120, 30, 30), (cx, cy), 60)
+        pygame.draw.circle(self.screen, (200, 50, 50), (cx, cy), 53, 4)
+        pygame.draw.rect(self.screen, C_BG, (cx - 5, cy - 58, 10, 36))
+        pygame.draw.rect(self.screen, (230, 80, 80), (cx - 3, cy - 55, 6, 30))
+
+        self._draw_text_centered("Power", self.font_bold, 255, (230, 80, 80))
+        pygame.draw.line(self.screen, C_PROGRESS, (60, 300), (WIDTH - 60, 300), 1)
+
+        item_h  = 66
+        start_y = 330
+        for i, item in enumerate(items):
+            y = start_y + i * item_h
+            if i == selected:
+                pygame.draw.rect(self.screen, C_HIGHLIGHT,
+                                 (40, y - 8, WIDTH - 80, item_h - 12), border_radius=8)
+                color = C_ACCENT
+            else:
+                color = C_SUBTEXT if item == "Cancel" else C_TEXT
+            self._draw_text_centered(item, self.font_bold, y + 8, color)
 
         self._draw_message_overlay()
 

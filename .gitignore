@@ -19,3 +19,13 @@ __pycache__/
 disc_overrides.json
 rpi_backup_*.tar.gz
 rpi_full_backup_*.tar.gz
+
+# Local deploy/diagnostic tooling (Node + ssh2) — these contain the Pi's hardcoded
+# SSH password, so they must never be committed to this public repo.
+*.js
+
+# Large media staging area — copyrighted audio, not part of the project.
+TRANSFER/
+
+# Stale duplicate of main.py (older, superseded) — kept locally only.
+main_pi.py

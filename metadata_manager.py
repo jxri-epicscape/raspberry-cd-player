@@ -62,14 +62,15 @@ DISCOGS_TOKEN = os.environ.get("DISCOGS_TOKEN", "")
 # ── SQLite cache schema ───────────────────────────────────────────────────────
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS disc_cache (
-    cddb_id     TEXT PRIMARY KEY,
-    mb_disc_id  TEXT,
-    artist      TEXT NOT NULL DEFAULT '',
-    album       TEXT NOT NULL DEFAULT '',
-    year        TEXT NOT NULL DEFAULT '',
-    art_path    TEXT,
-    tracks_json TEXT NOT NULL DEFAULT '[]',
-    fetched_at  TEXT NOT NULL
+    cddb_id      TEXT PRIMARY KEY,
+    mb_disc_id   TEXT,
+    release_mbid TEXT,
+    artist       TEXT NOT NULL DEFAULT '',
+    album        TEXT NOT NULL DEFAULT '',
+    year         TEXT NOT NULL DEFAULT '',
+    art_path     TEXT,
+    tracks_json  TEXT NOT NULL DEFAULT '[]',
+    fetched_at   TEXT NOT NULL
 );
 """
 
@@ -209,6 +210,7 @@ def _mb_extract_tracks(release: dict) -> List[Dict]:
                 "num":      t.get("position", len(tracks) + 1),
                 "title":    rec.get("title") or t.get("title", f"Track {len(tracks)+1}"),
                 "duration": f"{dur_s // 60}:{dur_s % 60:02d}" if dur_s else "",
+                "mbid":     rec.get("id", ""),
             })
     return tracks
 
@@ -351,6 +353,11 @@ class MetadataManager:
         conn = sqlite3.connect(CACHE_DB, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.executescript(_SCHEMA)
+        try:
+            conn.execute("ALTER TABLE disc_cache ADD COLUMN release_mbid TEXT")
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass   # column already exists
         conn.commit()
         return conn
 
@@ -377,20 +384,22 @@ class MetadataManager:
 
     def _row_to_meta(self, row) -> Dict:
         return {
-            "artist":   row["artist"],
-            "album":    row["album"],
-            "year":     row["year"],
-            "art_path": row["art_path"],
-            "tracks":   json.loads(row["tracks_json"]),
+            "artist":       row["artist"],
+            "album":        row["album"],
+            "year":         row["year"],
+            "art_path":     row["art_path"],
+            "tracks":       json.loads(row["tracks_json"]),
+            "release_mbid": row["release_mbid"] or "",
         }
 
     def _cache_put(self, cddb_id: str, mb_disc_id: str, meta: Dict):
         try:
             self._conn.execute(
                 """INSERT OR REPLACE INTO disc_cache
-                   (cddb_id, mb_disc_id, artist, album, year, art_path, tracks_json, fetched_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (cddb_id, mb_disc_id,
+                   (cddb_id, mb_disc_id, release_mbid, artist, album, year,
+                    art_path, tracks_json, fetched_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (cddb_id, mb_disc_id, meta.get("release_mbid", ""),
                  meta.get("artist", ""), meta.get("album", ""),
                  meta.get("year", ""), meta.get("art_path"),
                  json.dumps(meta.get("tracks", []), ensure_ascii=False),
@@ -471,11 +480,12 @@ class MetadataManager:
         )
 
         meta = {
-            "artist":   mb["artist"],
-            "album":    mb["album"],
-            "year":     mb["year"],
-            "tracks":   mb["tracks"],
-            "art_path": art_path,
+            "artist":       mb["artist"],
+            "album":        mb["album"],
+            "year":         mb["year"],
+            "tracks":       mb["tracks"],
+            "art_path":     art_path,
+            "release_mbid": mb.get("mbid", ""),
         }
         self._cache_put(cddb_id, mb_disc_id, meta)
         return meta
