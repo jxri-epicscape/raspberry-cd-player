@@ -12,7 +12,10 @@ system. The code runs on the Pi; it is edited on Windows and deployed over SSH.
 ## Hardware (physical device)
 - **Raspberry Pi 4 Model B Rev 1.5**, hostname `PinkZombie`, Debian 13 (Trixie), kernel 6.12 (arm64).
 - **Audio:** HiFiBerry DAC2 HD (`dtoverlay=hifiberry-dacplushd`), ALSA card `sndrpihifiberry`.
-- **Display:** 480×800 HDMI, portrait (`display_rotate=1`). SDL renders via `kmsdrm` (no X, no TTY).
+- **Display:** runs **headless** (no monitor) but the UI is viewed remotely. A **`labwc` Wayland
+  session** on a **forced HDMI-A-1 output** (480×800@60) hosts the UI; SDL uses `SDL_VIDEODRIVER=wayland`.
+  This replaced the old `kmsdrm` path (needed a connected display). See **Display / headless UI**.
+  (A 480×800 portrait HDMI panel + `display_rotate=1` + `kmsdrm` was the earlier setup.)
 - **CD drive:** currently an **Apple USB SuperDrive** (05ac:1500) at `/dev/sr0` → `/dev/cdrom`.
   (An ASUS SDRW-08D2S-U was the earlier drive.) See **Known quirks** — the SuperDrive is finicky.
 - **Input:** STMicroelectronics "e4you Retro Fun" USB joystick (2 axes, 2 buttons).
@@ -52,12 +55,42 @@ This is the project's answer to finicky discs/drives.
   drive is never used for playback.
 - Manual alternative: drop files into the vault dir over Samba (`\\192.168.100.45\CDVault\<key>\`), e.g. EAC rips.
 
+## Display / headless UI (Wayland + Pi Connect + noVNC)
+The Pi is headless but the UI is viewed/controlled remotely via **Pi Connect "Screen sharing"** and a
+**noVNC browser page**. Connect/VNC can only capture a Wayland session (never a raw kmsdrm app), so the
+pygame UI runs as a Wayland client of **`labwc`**. Setup lives **on the Pi, not in this repo**:
+- **Forced HDMI output (the crux):** `/boot/firmware/cmdline.txt` has `video=HDMI-A-1:480x800M@60D`
+  appended (`D` force-enables the connector). A *software* headless compositor has **no vblank**, so
+  SDL/pygame gets no frame callbacks and the screen **freezes** (logic runs, display stops updating). A
+  forced real DRM output gives a real vblank → continuous rendering. Backup: `cmdline.txt.bak-before-video`.
+- **labwc launched from the tty1 console**, not a user service: `~/.bash_profile` does `exec labwc` when on
+  `/dev/tty1` (agetty autologin → active seat0 → DRM master). **Must NOT pre-set `WAYLAND_DISPLAY`/`DISPLAY`**
+  or wlroots picks the nested wayland backend and dies ("Could not connect to remote display"). labwc →
+  `~/labwc.log`; creates `/run/user/1000/wayland-0`.
+- `~/.config/labwc/autostart` — `wlr-randr --output HDMI-A-1 --mode 480x800`.
+- `input_handler.py` maps **keyboard** → InputEvents (arrows, Enter/Space=FIRE, Esc/Backspace=BACK) so a VNC
+  viewer can drive the UI.
+- User services: stock `rpi-connect-wayvnc.service` (Connect), `wayvnc-tcp.service` (`wayvnc 127.0.0.1 5900`),
+  `novnc.service` (`websockify --web=/usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900`). All just wait for `wayland-0`.
+- **Embed/view URLs:** screen = `http://192.168.100.45:6080/vnc.html?autoconnect=true&resize=scale` (live,
+  keyboard-interactive); editor/ripper = `http://192.168.100.45:8080`. noVNC/wayvnc are unauthenticated on
+  the LAN. Capture over SSH: `XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim /tmp/x.png`.
+- A physical HDMI monitor now works again too (real DRM output).
+
 ## Services (systemd, all enabled)
 - **`mpv.service`** — headless MPV IPC daemon. HiFiBerry ALSA out, socket `/tmp/mpv_ipc.sock`, gapless.
   Reads CDs with a small demuxer cache so the drive streams continuously (see quirks).
-- **`musicplayer.service`** — the pygame app (`main.py`), runs as `jxri`, `SDL_VIDEODRIVER=kmsdrm`. Depends on mpv.
+- **`musicplayer.service`** — the pygame app (`main.py`), **system** service, runs as `jxri`. Now launches as
+  a Wayland client via a drop-in `/etc/systemd/system/musicplayer.service.d/wayland.conf`
+  (`SDL_VIDEODRIVER=wayland`, `XDG_RUNTIME_DIR=/run/user/1000`, `WAYLAND_DISPLAY=wayland-0`, plus an
+  `ExecStartPre` that waits for the `wayland-0` socket). Kept as a system service so the `deploy_*.js`
+  scripts' `sudo systemctl restart musicplayer.service` still work. Depends on mpv.
+- **`labwc`** — Wayland compositor hosting the UI, launched from the **tty1 console** via `~/.bash_profile`
+  (not a systemd unit). See **Display / headless UI**.
+- **`wayvnc-tcp.service` / `novnc.service`** (user) — serve the live screen as a noVNC browser page on :6080.
 - **`meta-editor.service`** — the web editor/ripper (`meta_editor.py`) on port 8080.
-- Service unit files also live in this repo (`mpv.service`, `musicplayer.service`).
+- Service unit files also live in this repo (`mpv.service`, `musicplayer.service`). Note the repo copy of
+  `musicplayer.service` still has `SDL_VIDEODRIVER=kmsdrm`; the live Wayland config comes from the drop-in above.
 
 ## Deploy workflow (Windows → Pi)
 There is **no `sshpass`/`expect`**, and Python isn't on PATH on Windows. Deploys use the **`ssh2` npm
@@ -80,7 +113,11 @@ module** (installed in this project dir) from small Node scripts.
 - **CD "stuck on Reading":** an orphaned root `mount` can hold `/dev/sr0`; release MPV's handle before
   cd-discid/blkid/mount. See memory `cd-drive-stuck-mount-cascade`.
 - **DAC volume:** WirePlumber/pipewire-pulse masked; amixer used directly. See memory `feedback_wireplumber_volume`.
-- **No TTY in services:** allocating a TTY causes SIGHUP; SDL `kmsdrm` needs none.
+- **No TTY in services:** allocating a TTY causes SIGHUP; neither the old `kmsdrm` path nor the current
+  headless-Wayland path needs one.
+- **kmsdrm needs a real display:** with no monitor, `SDL_VIDEODRIVER=kmsdrm` dies with
+  `pygame.error: kmsdrm not available`. That's why the UI now runs under headless `labwc`/Wayland — see
+  **Display / headless UI** and memory `headless-wayland-connect`.
 
 ## Conventions
 - Target the latest MPV option semantics (MPV 0.40): CD is `cdda:///dev/sr0`, navigate with

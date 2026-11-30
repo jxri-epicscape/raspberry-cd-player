@@ -52,13 +52,7 @@ class InputHandler:
         pygame.joystick.init()
         self._joysticks: list = []
         for i in range(pygame.joystick.get_count()):
-            j = pygame.joystick.Joystick(i)
-            j.init()
-            self._joysticks.append(j)
-            log.info(
-                "Joystick %d: %s  (axes=%d  buttons=%d  hats=%d)",
-                i, j.get_name(), j.get_numaxes(), j.get_numbuttons(), j.get_numhats(),
-            )
+            self._add_joystick(i)
 
         # Per-axis state: locked prevents re-fire until stick returns to centre
         # last_time prevents multiple events within the debounce window
@@ -68,6 +62,32 @@ class InputHandler:
         # Button 0 long-press tracking
         self._btn0_down_at: Optional[float] = None
 
+    # ── Hotplug helpers ───────────────────────────────────────────────────────
+    def _add_joystick(self, device_index: int):
+        """Initialise a newly connected (or boot-time) joystick."""
+        try:
+            j = pygame.joystick.Joystick(device_index)
+            j.init()
+            self._joysticks.append(j)
+            log.info(
+                "Joystick added: %s  (index=%d  axes=%d  buttons=%d  hats=%d)",
+                j.get_name(), device_index,
+                j.get_numaxes(), j.get_numbuttons(), j.get_numhats(),
+            )
+        except Exception as e:
+            log.warning("Failed to open joystick %d: %s", device_index, e)
+
+    def _remove_joystick(self, instance_id: int):
+        """Remove a disconnected joystick by its SDL instance_id."""
+        for j in self._joysticks[:]:
+            try:
+                if j.get_instance_id() == instance_id:
+                    self._joysticks.remove(j)
+                    log.info("Joystick removed (instance_id=%d)", instance_id)
+                    return
+            except Exception:
+                self._joysticks.remove(j)
+
     # ── Public interface ──────────────────────────────────────────────────────
     def process(self, event: pygame.event.Event) -> Optional[InputEvent]:
         """
@@ -75,6 +95,21 @@ class InputHandler:
         Returns an InputEvent or None if the event should be ignored.
         """
         et = event.type
+
+        # ── Hotplug ───────────────────────────────────────────────────────────
+        if et == pygame.JOYDEVICEADDED:
+            self._add_joystick(event.device_index)
+            return None
+
+        if et == pygame.JOYDEVICEREMOVED:
+            self._remove_joystick(event.instance_id)
+            return None
+
+        # ── Keyboard (remote control via VNC / noVNC) ─────────────────────────
+        # Lets the UI be driven from another machine over screen sharing, since
+        # a VNC viewer sends key events rather than joystick events.
+        if et == pygame.KEYDOWN:
+            return self._handle_key(event.key)
 
         # ── Buttons ───────────────────────────────────────────────────────────
         if et == pygame.JOYBUTTONDOWN:
@@ -101,6 +136,22 @@ class InputHandler:
         return None
 
     # ── Private helpers ───────────────────────────────────────────────────────
+    def _handle_key(self, key: int) -> Optional[InputEvent]:
+        """Map keyboard keys to InputEvents (arrow keys + Enter/Esc)."""
+        if key in (pygame.K_UP, pygame.K_w, pygame.K_k):
+            return InputEvent.UP
+        if key in (pygame.K_DOWN, pygame.K_s, pygame.K_j):
+            return InputEvent.DOWN
+        if key in (pygame.K_LEFT, pygame.K_a, pygame.K_h):
+            return InputEvent.LEFT
+        if key in (pygame.K_RIGHT, pygame.K_d, pygame.K_l):
+            return InputEvent.RIGHT
+        if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            return InputEvent.FIRE
+        if key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            return InputEvent.BACK
+        return None
+
     def _resolve_btn0(self) -> InputEvent:
         held = 0.0
         if self._btn0_down_at is not None:
