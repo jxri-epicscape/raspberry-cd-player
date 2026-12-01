@@ -421,67 +421,83 @@ def _do_rip(vault_dir: str, num_tracks: int):
 
 # ── HTML ──────────────────────────────────────────────────────────────────────
 CSS = """
-body{font-family:sans-serif;max-width:600px;margin:0 auto;padding:20px;
-     background:#111;color:#eee}
-nav{display:flex;gap:4px;margin-bottom:28px;border-bottom:1px solid #333;padding-bottom:14px}
-nav a{padding:8px 18px;border-radius:5px;color:#aaa;text-decoration:none;font-size:14px}
-nav a.active{background:#ffa500;color:#000;font-weight:bold}
-nav a:hover:not(.active){background:#222}
-h1{color:#ffa500;margin-bottom:4px}
-.sub{color:#555;font-size:12px;margin-bottom:24px}
-label{display:block;margin-top:14px;color:#aaa;font-size:12px;
+:root{
+  --bg:#0A0A0D;--panel:#0D0D11;--rail:#111116;--hover:#1E1E26;--line:#24242E;
+  --text:#F0F0F4;--muted:#A6A6B2;--accent:#EAEAEF;--accent-text:#0B0B0E;
+  --pulse1:#ff5fa8;--pulse2:#b48cff;--good:#4ADE80;--danger:#FFB4AB;--radius:8px;
+  --font:"Instrument Sans","Segoe UI",system-ui,sans-serif;
+  --head:"Wix Madefor Display",var(--font);
+  --mono:"Spline Sans Mono",Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{font-family:var(--font);max-width:640px;margin:0 auto;padding:20px;
+     background:var(--bg);color:var(--text)}
+nav{display:flex;gap:4px;margin-bottom:28px;border-bottom:1px solid var(--line);padding-bottom:14px}
+nav a{position:relative;padding:8px 16px;border-radius:999px;color:var(--muted);
+      text-decoration:none;font-size:14px;font-weight:600;font-family:var(--head)}
+nav a:hover:not(.active){background:var(--hover);color:var(--text)}
+nav a.active{color:var(--text)}
+nav a.active::after{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;
+  background:linear-gradient(120deg,var(--pulse1),var(--pulse2));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;mask-composite:exclude}
+h1{font-family:var(--head);color:var(--text);margin-bottom:4px}
+.sub{color:var(--muted);font-size:12px;margin-bottom:24px}
+label{display:block;margin-top:14px;color:var(--muted);font-size:12px;
       text-transform:uppercase;letter-spacing:.5px}
-input[type=text],textarea,select{width:100%;padding:9px;background:#1e1e1e;color:#eee;
-             border:1px solid #444;border-radius:5px;
-             box-sizing:border-box;font-size:15px;margin-top:4px}
-textarea{height:210px;font-size:13px;line-height:1.6;resize:vertical}
+input[type=text],textarea,select{width:100%;padding:9px;background:var(--rail);color:var(--text);
+             border:1px solid var(--line);border-radius:var(--radius);
+             box-sizing:border-box;font-size:15px;margin-top:4px;font-family:var(--font)}
+input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
+textarea{height:210px;font-size:13px;line-height:1.6;resize:vertical;font-family:var(--mono)}
 .art-row{display:flex;align-items:center;gap:16px;margin-top:6px}
-.art-thumb{width:80px;height:80px;object-fit:cover;border-radius:6px;
-           border:1px solid #444;background:#222}
-.art-placeholder{width:80px;height:80px;border-radius:6px;border:1px solid #333;
-                 background:#1a1a1a;display:flex;align-items:center;
-                 justify-content:center;color:#444;font-size:28px}
-input[type=file]{flex:1;padding:8px;background:#1e1e1e;color:#aaa;
-                 border:1px solid #444;border-radius:5px;cursor:pointer}
+.art-thumb{width:80px;height:80px;object-fit:cover;border-radius:var(--radius);
+           border:1px solid var(--line);background:var(--hover)}
+.art-placeholder{width:80px;height:80px;border-radius:var(--radius);border:1px solid var(--line);
+                 background:var(--rail);display:flex;align-items:center;
+                 justify-content:center;color:var(--muted);font-size:28px}
+input[type=file]{flex:1;padding:8px;background:var(--rail);color:var(--muted);
+                 border:1px solid var(--line);border-radius:var(--radius);cursor:pointer}
 .btns{display:flex;gap:10px;margin-top:22px}
-button{flex:1;padding:12px;border:none;border-radius:5px;
-       font-size:15px;font-weight:bold;cursor:pointer}
-.save{background:#ffa500;color:#000}
-.reset{background:#333;color:#aaa}
-.del{background:#c0392b;color:#fff}
-.ok{color:#4caf50;font-size:18px;margin:20px 0}
-.warn{color:#f44336;margin-bottom:16px}
-a{color:#ffa500;text-decoration:none}
+button{flex:1;padding:12px;border:1px solid var(--line);border-radius:var(--radius);
+       font-size:15px;font-weight:600;cursor:pointer;font-family:var(--font)}
+.save{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+.reset{background:var(--panel);color:var(--muted)}
+.del{background:transparent;color:var(--danger);border-color:var(--danger)}
+.ok{color:var(--good);font-size:18px;margin:20px 0}
+.warn{color:var(--danger);margin-bottom:16px}
+a{color:var(--pulse2);text-decoration:none}
 .album-list{list-style:none;padding:0;margin:0}
 .album-list li{display:flex;align-items:center;gap:12px;padding:10px 0;
-               border-bottom:1px solid #222}
+               border-bottom:1px solid var(--line)}
 .album-list li:last-child{border-bottom:none}
-.album-art{width:48px;height:48px;object-fit:cover;border-radius:4px;background:#222;
-           border:1px solid #333;flex-shrink:0}
-.album-art-ph{width:48px;height:48px;border-radius:4px;background:#1a1a1a;
-              border:1px solid #333;display:flex;align-items:center;
-              justify-content:center;color:#333;font-size:22px;flex-shrink:0}
+.album-art{width:48px;height:48px;object-fit:cover;border-radius:6px;background:var(--hover);
+           border:1px solid var(--line);flex-shrink:0}
+.album-art-ph{width:48px;height:48px;border-radius:6px;background:var(--rail);
+              border:1px solid var(--line);display:flex;align-items:center;
+              justify-content:center;color:var(--muted);font-size:22px;flex-shrink:0}
 .album-info{flex:1;min-width:0}
-.album-name{font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.album-sub{font-size:12px;color:#666;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.album-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.album-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .file-list{list-style:none;padding:0;margin:0}
 .file-list li{display:flex;justify-content:space-between;align-items:center;
-              padding:8px 0;border-bottom:1px solid #222;font-size:13px;
+              padding:8px 0;border-bottom:1px solid var(--line);font-size:13px;
               gap:10px}
 .file-list li:last-child{border-bottom:none}
-.file-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.del-btn{background:#c0392b;color:#fff;border:none;border-radius:4px;
+.file-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
+.del-btn{background:transparent;color:var(--danger);border:1px solid var(--danger);border-radius:6px;
          padding:4px 10px;cursor:pointer;font-size:12px;flex-shrink:0}
-.small-btn{background:#ffa500;color:#000;border:none;border-radius:4px;
+.small-btn{background:var(--accent);color:var(--accent-text);border:none;border-radius:6px;
            padding:4px 8px;cursor:pointer;font-size:12px;flex-shrink:0}
-.section{background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;
+.section{background:var(--panel);border:1px solid var(--line);border-radius:12px;
          padding:16px;margin-bottom:16px}
-.section h3{margin:0 0 12px;color:#ffa500;font-size:15px}
+.section h3{margin:0 0 12px;color:var(--text);font-size:15px;font-family:var(--head)}
 .art-grid{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .art-option{cursor:pointer;border:2px solid transparent;border-radius:6px;
             overflow:hidden;position:relative;transition:border-color .15s}
-.art-option:hover{border-color:#555}
-.art-option.selected{border-color:#ffa500}
+.art-option:hover{border-color:var(--muted)}
+.art-option.selected{border-color:var(--pulse2)}
 .art-option img{width:80px;height:80px;object-fit:cover;display:block}
 .art-label{position:absolute;bottom:0;left:0;right:0;background:rgba(0,0,0,.8);
            font-size:9px;text-align:center;color:#ccc;padding:2px}
@@ -490,6 +506,7 @@ a{color:#ffa500;text-decoration:none}
 
 def page(body: str, active: str = "cd") -> bytes:
     nav = f"""<nav>
+  <a id="naytto-link" href="#">Näyttö</a>
   <a href="/" class="{'active' if active=='cd' else ''}">CD Info</a>
   <a href="/library" class="{'active' if active=='lib' else ''}">Music Library</a>
   <a href="/rip" class="{'active' if active=='rip' else ''}">Rip CD</a>
@@ -499,8 +516,13 @@ def page(body: str, active: str = "cd") -> bytes:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Music Manager</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Wix+Madefor+Display:wght@500;600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
   <style>{CSS}</style>
-</head><body>{nav}{body}</body></html>""".encode("utf-8")
+</head><body>{nav}{body}
+<script>var n=document.getElementById('naytto-link');if(n)n.href='http://'+location.hostname+':8090';</script>
+</body></html>""".encode("utf-8")
 
 
 def editor_page(cddb_id: str, disc: dict, msg: str = "") -> bytes:
