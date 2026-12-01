@@ -28,23 +28,22 @@ log = logging.getLogger("ui")
 WIDTH  = 480
 HEIGHT = 800
 
-# Colour palette
-C_BG        = (15,  15,  20)
-C_ACCENT    = (255, 165,  0)   # amber
-C_TEXT      = (230, 230, 230)
-C_SUBTEXT   = (150, 150, 160)
-C_HIGHLIGHT = (40,  40,  55)
-C_PLAYING   = (255, 165,  0)
+# Colour palette — Megadesk "Obsidian Jet Black" (no pure black, no amber/blue).
+# Primary = platinum; selection = pink→lilac pulsing border (never a fill).
+C_BG        = (10,  10,  13)   # #0A0A0D  surface
+C_ACCENT    = (234, 234, 239)  # #EAEAEF  platinum (primary emphasis, knob, timeline)
+C_TEXT      = (240, 240, 244)  # #F0F0F4  on-surface
+C_SUBTEXT   = (166, 166, 178)  # #A6A6B2  muted
+C_HIGHLIGHT = (30,  30,  38)   # #1E1E26  hover / selected fill
+C_PLAYING   = (240, 240, 244)  # current track text = bright
 C_WHITE     = (255, 255, 255)
-C_PROGRESS  = (80,  80,  90)
+C_PROGRESS  = (36,  36,  46)   # #24242E  timeline track bg
 
-# Refreshed tokens (amber-on-dark card aesthetic — matches the web mockup)
-C_PANEL     = (22,  22,  29)   # raised card fill
-C_PANEL2    = (28,  28,  37)   # inset / track rail
-C_LINE      = (38,  38,  49)   # hairline
-C_ACC_SOFT  = (58,  42,   5)   # amber wash (pill fills)
-C_ACC_DIM   = (90,  70,  21)   # dim amber (pulse low)
-C_EYEBROW   = (200, 140,  30)  # muted amber for small labels
+C_PANEL     = (13,  13,  17)   # #0D0D11  raised card fill
+C_PANEL2    = (30,  30,  38)   # #1E1E26  inset / selected row
+C_LINE      = (36,  36,  46)   # #24242E  hairline
+C_PULSE1    = (255,  95, 168)  # #ff5fa8  selection pulse (pink)
+C_PULSE2    = (180, 140, 255)  # #b48cff  selection pulse (lilac)
 
 FONT_TITLE_SIZE    = 40   # artist name
 FONT_SUBTITLE_SIZE = 32   # album name
@@ -158,8 +157,8 @@ class UI:
         secs = max(0, int(secs))
         return f"{secs // 60}:{secs % 60:02d}"
 
-    def _amber_pulse(self, lo=C_ACC_DIM, hi=C_ACCENT, speed=2.4) -> tuple:
-        """Breathing amber for the current-track selection frame."""
+    def _sel_pulse(self, lo=C_PULSE1, hi=C_PULSE2, speed=2.4) -> tuple:
+        """Selection frame colour — shifts pink↔lilac (the Megadesk pulse)."""
         p = 0.5 + 0.5 * math.sin(time.time() * speed)
         return tuple(int(lo[i] + (hi[i] - lo[i]) * p) for i in range(3))
 
@@ -170,7 +169,7 @@ class UI:
                 h = 3 + int(10 * (0.5 + 0.5 * math.sin(time.time() * 6.0 + i * 1.1)))
             else:
                 h = 3
-            pygame.draw.rect(self.screen, C_ACCENT,
+            pygame.draw.rect(self.screen, C_PULSE2,
                              (x + i * 5, baseline_y - h, 3, h), border_radius=1)
 
     # ── Loading / message overlays ────────────────────────────────────────────
@@ -195,23 +194,25 @@ class UI:
     # ── Screens ───────────────────────────────────────────────────────────────
     def draw_main_menu(self, items: List[str], selected: int):
         self.screen.fill(C_BG)
-        # Brand: amber dot + wordmark
-        pygame.draw.circle(self.screen, C_ACCENT, (150, 52), 7)
-        self._draw_text_left("HiFiBerry", self.font_bold, 166, 36, C_WHITE)
+        # Brand: lilac dot + wordmark
+        pygame.draw.circle(self.screen, C_PULSE2, (150, 52), 7)
+        self._draw_text_left("HiFiBerry", self.font_bold, 166, 36, C_TEXT)
         pygame.draw.line(self.screen, C_LINE, (20, 80), (WIDTH - 20, 80), 1)
 
-        item_h = 70
-        start_y = 130
+        item_h    = 70
+        start_y   = 130
+        pulse_col = self._sel_pulse()
         for i, item in enumerate(items):
             y = start_y + i * item_h
             if i == selected:
-                pygame.draw.rect(self.screen, C_ACC_SOFT,
+                # Selected = subtle fill + pulsing pink→lilac border (Megadesk)
+                pygame.draw.rect(self.screen, C_PANEL2,
                                  (10, y - 8, WIDTH - 20, item_h - 10), border_radius=12)
-                pygame.draw.rect(self.screen, C_ACCENT,
-                                 (10, y - 8, WIDTH - 20, item_h - 10), width=1, border_radius=12)
-                color = C_ACCENT
-            else:
+                pygame.draw.rect(self.screen, pulse_col,
+                                 (10, y - 8, WIDTH - 20, item_h - 10), width=2, border_radius=12)
                 color = C_TEXT
+            else:
+                color = C_SUBTEXT
             self._draw_text_centered(item, self.font_bold, y + 14, color)
 
         self._draw_message_overlay()
@@ -273,7 +274,7 @@ class UI:
                          (art_x - 3, ART_Y - 3, ART_SIZE[0] + 6, ART_SIZE[1] + 6),
                          border_radius=12)
         self.screen.blit(art, (art_x, ART_Y))
-        pygame.draw.rect(self.screen, (72, 56, 20),
+        pygame.draw.rect(self.screen, C_LINE,
                          (art_x - 3, ART_Y - 3, ART_SIZE[0] + 6, ART_SIZE[1] + 6),
                          width=1, border_radius=12)
 
@@ -308,7 +309,7 @@ class UI:
         knob_x   = bar_x + int(bar_w * frac)
         knob_y   = bar_y + bar_h // 2
         knob_col = C_ACCENT       if not paused else (120, 120, 135)
-        glow_col = (70, 48, 6)    if not paused else ( 45,  45,  55)
+        glow_col = (60, 48, 86)   if not paused else ( 40,  40,  50)
         pygame.draw.circle(self.screen, glow_col, (knob_x, knob_y), 9)
         pygame.draw.circle(self.screen, knob_col, (knob_x, knob_y), 5)
 
@@ -331,7 +332,7 @@ class UI:
             self._track_scroll = current_track - VISIBLE_TRACKS + 1
 
         row_h     = (HEIGHT - tl_y) // VISIBLE_TRACKS
-        pulse_col = self._amber_pulse()
+        pulse_col = self._sel_pulse()
         for row, i in enumerate(range(self._track_scroll, self._track_scroll + VISIBLE_TRACKS)):
             if i >= len(tracklist):
                 break

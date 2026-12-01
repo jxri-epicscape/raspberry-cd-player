@@ -26,6 +26,7 @@ from cd_handler import CDHandler
 from input_handler import InputHandler, InputEvent
 from library_manager import LibraryManager
 from bluetooth_handler import BluetoothHandler
+import web_ui
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 _fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -111,6 +112,9 @@ class MusicPlayer:
 
         self._cd_monitor = threading.Thread(target=self._monitor_cd, daemon=True)
         self._cd_monitor.start()
+
+        # Standalone landscape web player view (its own display, not a mirror)
+        web_ui.start(self)
 
     def _monitor_cd(self):
         was_present = False
@@ -376,6 +380,23 @@ class MusicPlayer:
             album=self.album_info.get("album", "Unknown"),
         )
         log.info("Playing track %d: %s", idx + 1, track.get("title"))
+
+    def _web_cmd(self, action: str, index: int = -1):
+        """Control command from the web UI (web_ui.py), run in the main thread
+        via a posted USEREVENT. Reuses the same playback semantics as the joystick."""
+        try:
+            if self.state != State.PLAYBACK:
+                return
+            if action == "track" and 0 <= index < len(self.tracklist):
+                self._play_track(index)
+            elif action == "play_pause":
+                self._handle_input(InputEvent.FIRE)
+            elif action == "next":
+                self._handle_input(InputEvent.DOWN)
+            elif action == "prev":
+                self._handle_input(InputEvent.UP)
+        except Exception as e:
+            log.error("web cmd %s failed: %s", action, e)
 
     def _handle_input(self, event: InputEvent):
         # ── Shutdown is armed: ANY input aborts it (blind safety net) ─────────
