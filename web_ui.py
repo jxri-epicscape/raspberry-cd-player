@@ -159,7 +159,13 @@ body{background:var(--bg);color:var(--text);font:14px/1.5 var(--font);
 .topbar{display:flex;align-items:center;gap:18px;padding:12px 20px;border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:9px;font-family:var(--head);font-weight:700;letter-spacing:.2px}
 .brand .dot{width:9px;height:9px;border-radius:50%;background:linear-gradient(120deg,var(--pulse-1),var(--pulse-2))}
-.tabs{display:flex;gap:4px;margin-left:auto}
+.sys{margin-left:auto;display:flex;gap:8px;align-items:center}
+.sysbtn{font-family:var(--font);font-size:.82rem;font-weight:600;color:var(--muted);
+  background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:6px 13px;cursor:pointer}
+.sysbtn:hover{color:var(--text);background:var(--hover)}
+.sysbtn.danger{color:var(--danger);padding:6px 11px;font-size:1rem;line-height:1}
+.sysbtn.danger:hover{background:rgba(255,180,171,.12)}
+.tabs{display:flex;gap:4px;margin-left:14px}
 .tab{position:relative;font-family:var(--head);font-weight:600;font-size:.9rem;color:var(--muted);
   text-decoration:none;padding:7px 15px;border-radius:999px;border:1px solid transparent;cursor:pointer}
 .tab:hover{color:var(--text);background:var(--hover)}
@@ -228,6 +234,11 @@ body{background:var(--bg);color:var(--text);font:14px/1.5 var(--font);
 
 <header class="topbar">
   <div class="brand"><span class="dot"></span>HiFiBerry</div>
+  <div class="sys">
+    <button class="sysbtn" id="playcd">▶ Play CD</button>
+    <button class="sysbtn" id="eject">⏏ Eject</button>
+    <button class="sysbtn danger" id="power" title="Sammuta">⏻</button>
+  </div>
   <nav class="tabs">
     <a class="tab active">Näyttö</a>
     <a class="tab" id="cdme">cdme</a>
@@ -274,9 +285,12 @@ function cmd(action, index=-1){
   fetch("/api/cmd", {method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({action, index})}).catch(()=>{});
 }
-$("pp").onclick   = () => cmd("play_pause");
-$("next").onclick = () => cmd("next");
-$("prev").onclick = () => cmd("prev");
+$("pp").onclick     = () => cmd("play_pause");
+$("next").onclick   = () => cmd("next");
+$("prev").onclick   = () => cmd("prev");
+$("playcd").onclick = () => cmd("play_cd");
+$("eject").onclick  = () => { if(confirm("Heitetäänkö levy ulos?")) cmd("eject"); };
+$("power").onclick  = () => { if(confirm("Sammutetaanko soitin?")) cmd("power"); };
 
 function renderTracks(tracks, current){
   const ul = $("tracks"); ul.innerHTML = "";
@@ -296,6 +310,7 @@ function apply(s){
   const inPlayback = s.state === "playback";
   $("player").hidden = !inPlayback;
   $("idle").hidden   = inPlayback;
+  $("playcd").hidden = inPlayback;   // "Play CD" only when idle
   if(!inPlayback) return;
 
   $("artist").textContent = s.artist || "Unknown Artist";

@@ -383,8 +383,20 @@ class MusicPlayer:
 
     def _web_cmd(self, action: str, index: int = -1):
         """Control command from the web UI (web_ui.py), run in the main thread
-        via a posted USEREVENT. Reuses the same playback semantics as the joystick."""
+        via a posted USEREVENT. Reuses the same semantics as the joystick."""
         try:
+            # Global commands — work from any screen
+            if action == "play_cd":
+                if self.state != State.PLAYBACK and self.cd.is_disc_present():
+                    self._load_cd()
+                return
+            if action == "eject":
+                self._eject_cd()
+                return
+            if action == "power":
+                self._arm_shutdown()
+                return
+            # Playback-only commands
             if self.state != State.PLAYBACK:
                 return
             if action == "track" and 0 <= index < len(self.tracklist):

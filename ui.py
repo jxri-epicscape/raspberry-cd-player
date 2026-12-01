@@ -97,12 +97,29 @@ class UI:
 
     # ── Fonts ──────────────────────────────────────────────────────────────────
     def _load_fonts(self):
+        # Megadesk typography: Wix Madefor Display (headings) + Instrument Sans (body).
+        # Loads the TTFs from FONT_DIR if present; otherwise falls back to the SDL
+        # default so the UI always renders. Variable TTFs load at regular weight, so
+        # headings emulate bold via set_bold().
+        font_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+
+        def load(fname, size, bold=False):
+            p = os.path.join(font_dir, fname)
+            try:
+                f = pygame.font.Font(p if os.path.exists(p) else None, size)
+                if bold and os.path.exists(p):
+                    f.set_bold(True)
+                return f
+            except Exception as e:
+                log.debug("font %s failed: %s", fname, e)
+                return pygame.font.Font(None, size)
+
         try:
-            self.font_title    = pygame.font.Font(None, FONT_TITLE_SIZE)
-            self.font_subtitle = pygame.font.Font(None, FONT_SUBTITLE_SIZE)
-            self.font_bold     = pygame.font.Font(None, FONT_BOLD_SIZE + 10)
-            self.font_normal   = pygame.font.Font(None, FONT_NORMAL_SIZE + 8)
-            self.font_small    = pygame.font.Font(None, FONT_SMALL_SIZE + 6)
+            self.font_title    = load("WixMadeforDisplay.ttf", FONT_TITLE_SIZE,    bold=True)
+            self.font_subtitle = load("WixMadeforDisplay.ttf", FONT_SUBTITLE_SIZE, bold=True)
+            self.font_bold     = load("WixMadeforDisplay.ttf", FONT_BOLD_SIZE + 10, bold=True)
+            self.font_normal   = load("InstrumentSans.ttf",    FONT_NORMAL_SIZE + 8)
+            self.font_small    = load("InstrumentSans.ttf",    FONT_SMALL_SIZE + 6)
         except Exception:
             self.font_title = self.font_subtitle = self.font_bold = \
                 self.font_normal = self.font_small = pygame.font.Font(None, 24)
@@ -220,7 +237,7 @@ class UI:
     def draw_library(self, albums: List[Dict], selected: int):
         self.screen.fill(C_BG)
         self._draw_text_centered("Library", self.font_bold, 15, C_ACCENT)
-        pygame.draw.line(self.screen, C_ACCENT, (20, 50), (WIDTH - 20, 50), 1)
+        pygame.draw.line(self.screen, C_LINE, (20, 50), (WIDTH - 20, 50), 1)
 
         if not albums:
             self._draw_text_centered("No albums found", self.font_normal, HEIGHT // 2, C_SUBTEXT)
@@ -230,14 +247,16 @@ class UI:
         vis     = (HEIGHT - 60) // item_h
         start_i = max(0, selected - vis // 2)
         y       = 60
+        pulse_col = self._sel_pulse()
 
         for i in range(start_i, min(start_i + vis, len(albums))):
             album = albums[i]
             is_sel = (i == selected)
             if is_sel:
-                pygame.draw.rect(self.screen, C_HIGHLIGHT, (5, y, WIDTH - 10, item_h - 4), border_radius=6)
+                pygame.draw.rect(self.screen, C_PANEL2, (5, y, WIDTH - 10, item_h - 4), border_radius=8)
+                pygame.draw.rect(self.screen, pulse_col, (5, y, WIDTH - 10, item_h - 4), width=2, border_radius=8)
             label  = f"{album.get('artist','?')} – {album.get('title','?')}"
-            color  = C_ACCENT if is_sel else C_TEXT
+            color  = C_TEXT if is_sel else C_SUBTEXT
             self._draw_text_left(label, self.font_normal, 14, y + 10, color, WIDTH - 28)
             year = album.get("year", "")
             if year:
@@ -372,7 +391,7 @@ class UI:
         if pending_passkey:
             # Title
             self._draw_text_centered("Pairing…", self.font_bold, 30, C_ACCENT)
-            pygame.draw.line(self.screen, C_ACCENT, (20, 72), (WIDTH - 20, 72), 1)
+            pygame.draw.line(self.screen, C_LINE, (20, 72), (WIDTH - 20, 72), 1)
 
             self._draw_text_centered(
                 "Check your phone shows:", self.font_small, 95, C_SUBTEXT
@@ -380,7 +399,7 @@ class UI:
 
             # Glow box first, number on top
             blink   = int(time.time() * 2) % 2 == 0
-            box_col = (55, 95, 175) if blink else (30, 50, 105)
+            box_col = (95, 75, 160) if blink else (50, 40, 90)
             pygame.draw.rect(self.screen, box_col,
                              (30, 120, WIDTH - 60, 125), border_radius=14)
             pk_surf = pygame.font.Font(None, 120).render(pending_passkey, True, C_WHITE)
@@ -403,7 +422,7 @@ class UI:
 
         # ── Normal Bluetooth screen ────────────────────────────────────────────
         self._draw_text_centered("Bluetooth Play", self.font_bold, 20, C_ACCENT)
-        pygame.draw.line(self.screen, C_ACCENT, (20, 60), (WIDTH - 20, 60), 1)
+        pygame.draw.line(self.screen, C_LINE, (20, 60), (WIDTH - 20, 60), 1)
 
         connected  = (status == "connected")
         ti         = track_info or {}
@@ -454,13 +473,13 @@ class UI:
 
             # Small BT symbol — spine offset left so barbs centre on cx
             cx, cy   = WIDTH // 2, y + 55
-            ring_col = (60, 120, 210)
-            glow_col = (25, 50, 90)
+            ring_col = (180, 140, 255)
+            glow_col = (50, 38, 86)
             is_playing = (ti.get("status") == "playing")
             if is_playing:
                 pulse    = 0.5 + 0.5 * math.sin(time.time() * 3.0)
                 r_glow   = int(38 + 8 * pulse)
-                glow_col = (int(20 + 15 * pulse), int(45 + 20 * pulse), int(80 + 30 * pulse))
+                glow_col = (int(55 + 25 * pulse), int(42 + 18 * pulse), int(90 + 35 * pulse))
             else:
                 r_glow = 40
             pygame.draw.circle(self.screen, glow_col, (cx, cy), r_glow)
@@ -468,7 +487,7 @@ class UI:
             bt_h = 26
             bx   = cx - 6          # shift spine left by half barb-width (12/2)
             by   = cy - bt_h // 2
-            col_bt = (150, 190, 255)
+            col_bt = (210, 190, 255)
             pygame.draw.line(self.screen, col_bt, (bx, by), (bx, by + bt_h), 2)
             tr = (bx + 12, by + 8);  br = (bx + 12, cy + 8)
             pygame.draw.line(self.screen, col_bt, (bx, by), tr, 2)
@@ -487,14 +506,14 @@ class UI:
         else:
             # ── Waiting / connected-no-track layout ────────────────────────────
             cx, cy   = WIDTH // 2, 210
-            ring_col = (60, 120, 210) if connected else (40, 70, 130)
-            glow_col = (25, 50,  90)  if connected else (15, 30,  55)
+            ring_col = (180, 140, 255) if connected else (110, 90, 160)
+            glow_col = (50, 38,  86)   if connected else (34, 26,  60)
             pygame.draw.circle(self.screen, glow_col, (cx, cy), 78)
             pygame.draw.circle(self.screen, ring_col, (cx, cy), 72, 4)
             bt_h = 50
             bx   = cx - 11         # shift spine left by half barb-width (22/2)
             by   = cy - bt_h // 2
-            col_bt = (150, 190, 255)
+            col_bt = (210, 190, 255)
             pygame.draw.line(self.screen, col_bt, (bx, by), (bx, by + bt_h), 3)
             tr = (bx + 22, by + 15);  br = (bx + 22, cy + 15)
             pygame.draw.line(self.screen, col_bt, (bx, by), tr, 3)
@@ -510,7 +529,7 @@ class UI:
                 status_text = device_name or "Connected"
             else:
                 blink       = int(time.time() * 1.5) % 2 == 0
-                dot_color   = (120, 150, 200) if blink else (50, 70, 110)
+                dot_color   = (170, 140, 230) if blink else (80, 65, 120)
                 status_text = "Waiting for connection…"
 
             dot_y = 330
@@ -544,24 +563,27 @@ class UI:
         """Power submenu: Restart / Shut Down / Cancel.  BACK also cancels."""
         self.screen.fill(C_BG)
 
-        # Power icon — circle with a line notch at the top
+        # Power icon — circle with a line notch at the top (coral = Megadesk danger)
         cx, cy = WIDTH // 2, 170
-        pygame.draw.circle(self.screen, (120, 30, 30), (cx, cy), 60)
-        pygame.draw.circle(self.screen, (200, 50, 50), (cx, cy), 53, 4)
+        pygame.draw.circle(self.screen, (70, 42, 40), (cx, cy), 60)
+        pygame.draw.circle(self.screen, (255, 120, 110), (cx, cy), 53, 4)
         pygame.draw.rect(self.screen, C_BG, (cx - 5, cy - 58, 10, 36))
-        pygame.draw.rect(self.screen, (230, 80, 80), (cx - 3, cy - 55, 6, 30))
+        pygame.draw.rect(self.screen, (255, 180, 171), (cx - 3, cy - 55, 6, 30))
 
-        self._draw_text_centered("Power", self.font_bold, 255, (230, 80, 80))
-        pygame.draw.line(self.screen, C_PROGRESS, (60, 300), (WIDTH - 60, 300), 1)
+        self._draw_text_centered("Power", self.font_bold, 255, (255, 180, 171))
+        pygame.draw.line(self.screen, C_LINE, (60, 300), (WIDTH - 60, 300), 1)
 
-        item_h  = 66
-        start_y = 330
+        item_h    = 66
+        start_y   = 330
+        pulse_col = self._sel_pulse()
         for i, item in enumerate(items):
             y = start_y + i * item_h
             if i == selected:
-                pygame.draw.rect(self.screen, C_HIGHLIGHT,
-                                 (40, y - 8, WIDTH - 80, item_h - 12), border_radius=8)
-                color = C_ACCENT
+                pygame.draw.rect(self.screen, C_PANEL2,
+                                 (40, y - 8, WIDTH - 80, item_h - 12), border_radius=10)
+                pygame.draw.rect(self.screen, pulse_col,
+                                 (40, y - 8, WIDTH - 80, item_h - 12), width=2, border_radius=10)
+                color = C_TEXT
             else:
                 color = C_SUBTEXT if item == "Cancel" else C_TEXT
             self._draw_text_centered(item, self.font_bold, y + 8, color)
@@ -570,8 +592,8 @@ class UI:
 
     def draw_wrapped(self, summary: Dict):
         self.screen.fill(C_BG)
-        self._draw_text_centered("🎵  Music Wrapped", self.font_bold, 20, C_ACCENT)
-        pygame.draw.line(self.screen, C_ACCENT, (20, 65), (WIDTH - 20, 65), 1)
+        self._draw_text_centered("Music Wrapped", self.font_bold, 20, C_ACCENT)
+        pygame.draw.line(self.screen, C_LINE, (20, 65), (WIDTH - 20, 65), 1)
 
         y = 85
         dy = 28
