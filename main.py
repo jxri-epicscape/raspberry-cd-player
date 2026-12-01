@@ -97,6 +97,7 @@ class MusicPlayer:
         self._bt_volume      = 80  # ALSA hardware volume % used in BT mode
 
         self._running        = True
+        self._shutdown_at    = None   # monotonic deadline once a shutdown is armed
         self._last_play_time = 0
         self._last_chapter_check = 0
         self._disc_id_str    = None   # stored so hot-reload can re-fetch
@@ -377,6 +378,21 @@ class MusicPlayer:
         log.info("Playing track %d: %s", idx + 1, track.get("title"))
 
     def _handle_input(self, event: InputEvent):
+        # ── Shutdown is armed: ANY input aborts it (blind safety net) ─────────
+        if self._shutdown_at is not None:
+            self._shutdown_at = None
+            self.ui.show_message("Shutdown cancelled", duration=2)
+            log.info("Shutdown aborted by user input")
+            return
+
+        # ── Global gestures — work from any screen ────────────────────────────
+        if event == InputEvent.EJECT:
+            self._eject_cd()
+            return
+        if event == InputEvent.SHUTDOWN:
+            self._arm_shutdown()
+            return
+
         s = self.state
 
         # ── Main menu ─────────────────────────────────────────────────────────
@@ -530,6 +546,26 @@ class MusicPlayer:
         self.ui.show_message("Disc ejected" if ok else "Eject failed", duration=2)
         self.state = State.MAIN_MENU
 
+    # Grace period before the 3-tap gesture actually powers the unit off, so an
+    # accidental triple-tap on the headless box can be aborted with one more tap.
+    SHUTDOWN_GRACE = 4.0
+
+    def _arm_shutdown(self):
+        """3-tap gesture: don't power off instantly — give a short window during
+        which any further input cancels it. _check_shutdown() fires the poweroff
+        when the window elapses untouched."""
+        self._shutdown_at = time.monotonic() + self.SHUTDOWN_GRACE
+        self.ui.show_message("Shutting down — tap to cancel",
+                             duration=self.SHUTDOWN_GRACE)
+        log.info("Shutdown armed (%.0fs grace)", self.SHUTDOWN_GRACE)
+
+    def _check_shutdown(self):
+        if self._shutdown_at is None:
+            return
+        if time.monotonic() >= self._shutdown_at:
+            self._shutdown_at = None
+            self._do_poweroff()
+
     def _do_poweroff(self):
         import subprocess
         try:
@@ -637,6 +673,12 @@ class MusicPlayer:
                     if inp:
                         self._handle_input(inp)
 
+            # Resolve deferred tap-gestures (1=FIRE, 2=EJECT, 3=SHUTDOWN)
+            inp = self.input.poll()
+            if inp:
+                self._handle_input(inp)
+
+            self._check_shutdown()
             self._check_track_end()
             self._check_override_change()
 

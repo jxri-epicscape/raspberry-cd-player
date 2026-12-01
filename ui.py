@@ -38,13 +38,21 @@ C_PLAYING   = (255, 165,  0)
 C_WHITE     = (255, 255, 255)
 C_PROGRESS  = (80,  80,  90)
 
+# Refreshed tokens (amber-on-dark card aesthetic — matches the web mockup)
+C_PANEL     = (22,  22,  29)   # raised card fill
+C_PANEL2    = (28,  28,  37)   # inset / track rail
+C_LINE      = (38,  38,  49)   # hairline
+C_ACC_SOFT  = (58,  42,   5)   # amber wash (pill fills)
+C_ACC_DIM   = (90,  70,  21)   # dim amber (pulse low)
+C_EYEBROW   = (200, 140,  30)  # muted amber for small labels
+
 FONT_TITLE_SIZE    = 40   # artist name
 FONT_SUBTITLE_SIZE = 32   # album name
 FONT_BOLD_SIZE     = 22
 FONT_NORMAL_SIZE   = 18
 FONT_SMALL_SIZE    = 15
 
-ART_SIZE        = (400, 400)
+ART_SIZE        = (340, 340)     # trimmed from 400 to open room for now-playing + timeline
 ART_Y           = 92             # two-line header: artist + album(year)
 BT_DISPLAY_NAME = "HiFiBerry Player"   # matches bluetooth_handler.BT_NAME
 
@@ -150,6 +158,21 @@ class UI:
         secs = max(0, int(secs))
         return f"{secs // 60}:{secs % 60:02d}"
 
+    def _amber_pulse(self, lo=C_ACC_DIM, hi=C_ACCENT, speed=2.4) -> tuple:
+        """Breathing amber for the current-track selection frame."""
+        p = 0.5 + 0.5 * math.sin(time.time() * speed)
+        return tuple(int(lo[i] + (hi[i] - lo[i]) * p) for i in range(3))
+
+    def _draw_eq_bars(self, x: int, baseline_y: int, active: bool = True):
+        """Four little equaliser bars (bottoms sit on baseline_y)."""
+        for i in range(4):
+            if active:
+                h = 3 + int(10 * (0.5 + 0.5 * math.sin(time.time() * 6.0 + i * 1.1)))
+            else:
+                h = 3
+            pygame.draw.rect(self.screen, C_ACCENT,
+                             (x + i * 5, baseline_y - h, 3, h), border_radius=1)
+
     # ── Loading / message overlays ────────────────────────────────────────────
     def show_loading(self, text: str = "Loading…"):
         self._is_loading    = True
@@ -172,15 +195,20 @@ class UI:
     # ── Screens ───────────────────────────────────────────────────────────────
     def draw_main_menu(self, items: List[str], selected: int):
         self.screen.fill(C_BG)
-        self._draw_text_centered("🎵  HiFiBerry Player", self.font_bold, 40, C_ACCENT)
-        pygame.draw.line(self.screen, C_ACCENT, (20, 80), (WIDTH - 20, 80), 1)
+        # Brand: amber dot + wordmark
+        pygame.draw.circle(self.screen, C_ACCENT, (150, 52), 7)
+        self._draw_text_left("HiFiBerry", self.font_bold, 166, 36, C_WHITE)
+        pygame.draw.line(self.screen, C_LINE, (20, 80), (WIDTH - 20, 80), 1)
 
         item_h = 70
         start_y = 130
         for i, item in enumerate(items):
             y = start_y + i * item_h
             if i == selected:
-                pygame.draw.rect(self.screen, C_HIGHLIGHT, (10, y - 8, WIDTH - 20, item_h - 10), border_radius=8)
+                pygame.draw.rect(self.screen, C_ACC_SOFT,
+                                 (10, y - 8, WIDTH - 20, item_h - 10), border_radius=12)
+                pygame.draw.rect(self.screen, C_ACCENT,
+                                 (10, y - 8, WIDTH - 20, item_h - 10), width=1, border_radius=12)
                 color = C_ACCENT
             else:
                 color = C_TEXT
@@ -234,55 +262,67 @@ class UI:
         artist = album_info.get("artist", "Unknown Artist")
         album  = album_info.get("album",  "Unknown Album")
         year   = str(album_info.get("year", ""))
-        album_line = f"{album} ({year})" if year else album
-        self._draw_text_centered(artist,     self.font_title,    6,  C_WHITE)
-        self._draw_text_centered(album_line, self.font_subtitle, 52, C_SUBTEXT)
+        album_line = f"{album} · {year}" if year else album
+        self._draw_text_centered(artist,     self.font_title,    8,  C_WHITE)
+        self._draw_text_centered(album_line, self.font_subtitle, 54, C_SUBTEXT)
 
-        # ── Album art ─────────────────────────────────────────────────────────
-        art_path = album_info.get("art_path")
-        art = self._load_art(art_path)
+        # ── Album art with amber hairline frame ──────────────────────────────
+        art   = self._load_art(album_info.get("art_path"))
         art_x = (WIDTH - ART_SIZE[0]) // 2
+        pygame.draw.rect(self.screen, C_PANEL,
+                         (art_x - 3, ART_Y - 3, ART_SIZE[0] + 6, ART_SIZE[1] + 6),
+                         border_radius=12)
         self.screen.blit(art, (art_x, ART_Y))
+        pygame.draw.rect(self.screen, (72, 56, 20),
+                         (art_x - 3, ART_Y - 3, ART_SIZE[0] + 6, ART_SIZE[1] + 6),
+                         width=1, border_radius=12)
 
-        # ── Now playing ───────────────────────────────────────────────────────
-        now_y = ART_Y + ART_SIZE[1] + 8
+        # ── Now playing (EQ marker + title) ──────────────────────────────────
+        now_y   = ART_Y + ART_SIZE[1] + 12
+        title   = ""
+        cur_dur = ""
         if tracklist and 0 <= current_track < len(tracklist):
-            track = tracklist[current_track]
-            title = track.get("title", f"Track {current_track + 1}")
-            self._draw_text_centered(title, self.font_bold, now_y, C_ACCENT)
+            t       = tracklist[current_track]
+            title   = t.get("title", f"Track {current_track + 1}")
+            cur_dur = t.get("duration", "")
+        title_surf = self._render_text(title, self.font_bold, C_ACCENT, WIDTH - 96)
+        tx = (WIDTH - title_surf.get_width()) // 2
+        th = title_surf.get_height()
+        self._draw_eq_bars(tx - 27, now_y + th - 5, active=not paused)
+        self.screen.blit(title_surf, (tx, now_y))
 
-        # Production credit line (optional — shifted from MB cache, never on net path)
-        pl_offset = 0
+        # ── Production credit line (optional) ────────────────────────────────
+        line_y = now_y + th + 4
         if prod_line:
-            self._draw_text_centered(prod_line, self.font_small, now_y + 27, C_SUBTEXT)
-            pl_offset = 20
+            self._draw_text_centered(prod_line, self.font_small, line_y, C_SUBTEXT)
+            line_y += 20
 
-        # ── Progress bar + position dot ──────────────────────────────────────
-        bar_y = now_y + 30 + pl_offset
-        bar_x = 20
-        bar_w = WIDTH - 40
-        bar_h = 8
+        # ── Timeline: amber fill + glowing knob ──────────────────────────────
+        bar_x, bar_w, bar_h = 24, WIDTH - 48, 6
+        bar_y = line_y + 8
         frac  = max(0.0, min(1.0, (position / duration) if duration > 0 else 0))
-
-        # Track (background)
-        pygame.draw.rect(self.screen, C_PROGRESS,
-                         (bar_x, bar_y, bar_w, bar_h), border_radius=4)
-        # Filled portion
+        pygame.draw.rect(self.screen, C_PANEL2, (bar_x, bar_y, bar_w, bar_h), border_radius=3)
         if frac > 0:
             pygame.draw.rect(self.screen, C_ACCENT,
-                             (bar_x, bar_y, int(bar_w * frac), bar_h), border_radius=4)
+                             (bar_x, bar_y, int(bar_w * frac), bar_h), border_radius=3)
+        knob_x   = bar_x + int(bar_w * frac)
+        knob_y   = bar_y + bar_h // 2
+        knob_col = C_ACCENT       if not paused else (120, 120, 135)
+        glow_col = (70, 48, 6)    if not paused else ( 45,  45,  55)
+        pygame.draw.circle(self.screen, glow_col, (knob_x, knob_y), 9)
+        pygame.draw.circle(self.screen, knob_col, (knob_x, knob_y), 5)
 
-        # Dot — amber when playing, grey when paused
-        dot_cx    = bar_x + int(bar_w * frac)
-        dot_cy    = bar_y + bar_h // 2
-        dot_color = C_ACCENT        if not paused else (105, 105, 120)
-        glow_col  = (100,  65,   0) if not paused else ( 45,  45,  55)
-        pygame.draw.circle(self.screen, glow_col,  (dot_cx, dot_cy), 8)
-        pygame.draw.circle(self.screen, dot_color, (dot_cx, dot_cy), 5)
+        # position / duration  (e.g.  1:38            4:01)
+        times_y = bar_y + bar_h + 6
+        self._draw_text_left(self._format_seconds(position), self.font_small,
+                             bar_x, times_y, C_SUBTEXT)
+        if cur_dur:
+            d_surf = self.font_small.render(str(cur_dur), True, C_SUBTEXT)
+            self.screen.blit(d_surf, (bar_x + bar_w - d_surf.get_width(), times_y))
 
         # ── Tracklist ─────────────────────────────────────────────────────────
-        tl_y   = TRACK_LIST_Y + pl_offset
-        pygame.draw.line(self.screen, C_ACCENT, (20, tl_y - 5), (WIDTH - 20, tl_y - 5), 1)
+        tl_y = max(TRACK_LIST_Y, times_y + 24)
+        pygame.draw.line(self.screen, C_LINE, (20, tl_y - 6), (WIDTH - 20, tl_y - 6), 1)
 
         # Auto-scroll to keep current track visible
         if current_track < self._track_scroll:
@@ -290,22 +330,31 @@ class UI:
         elif current_track >= self._track_scroll + VISIBLE_TRACKS:
             self._track_scroll = current_track - VISIBLE_TRACKS + 1
 
-        row_h = (HEIGHT - tl_y) // VISIBLE_TRACKS
+        row_h     = (HEIGHT - tl_y) // VISIBLE_TRACKS
+        pulse_col = self._amber_pulse()
         for row, i in enumerate(range(self._track_scroll, self._track_scroll + VISIBLE_TRACKS)):
             if i >= len(tracklist):
                 break
-            t   = tracklist[i]
-            y   = tl_y + row * row_h
+            t      = tracklist[i]
+            y      = tl_y + row * row_h
             is_cur = (i == current_track)
             if is_cur:
-                pygame.draw.rect(self.screen, C_HIGHLIGHT, (5, y, WIDTH - 10, row_h - 2), border_radius=5)
-            num   = f"{t.get('num', i+1):02d}"
-            title = t.get("title", f"Track {i+1}")
+                # Pulsing amber selection frame (the mockup's signature)
+                pygame.draw.rect(self.screen, C_PANEL2, (6, y, WIDTH - 12, row_h - 3), border_radius=7)
+                pygame.draw.rect(self.screen, pulse_col, (6, y, WIDTH - 12, row_h - 3), width=2, border_radius=7)
+            num   = f"{t.get('num', i + 1):02d}"
+            ttl   = t.get("title", f"Track {i + 1}")
+            dur   = str(t.get("duration", ""))
             color = C_PLAYING if is_cur else C_TEXT
-            num_s = self.font_small.render(num, True, C_SUBTEXT)
-            self.screen.blit(num_s, (12, y + (row_h - num_s.get_height()) // 2))
-            self._draw_text_left(title, self.font_small, 40, y + (row_h - 15) // 2,
-                                 color, WIDTH - 55)
+            num_s = self.font_small.render(num, True, C_ACCENT if is_cur else C_SUBTEXT)
+            self.screen.blit(num_s, (16, y + (row_h - num_s.get_height()) // 2))
+            dur_w = 0
+            if dur:
+                dur_s = self.font_small.render(dur, True, C_SUBTEXT)
+                dur_w = dur_s.get_width()
+                self.screen.blit(dur_s, (WIDTH - 18 - dur_w, y + (row_h - dur_s.get_height()) // 2))
+            self._draw_text_left(ttl, self.font_small, 44, y + (row_h - 15) // 2,
+                                 color, WIDTH - 62 - dur_w)
 
         self._draw_message_overlay()
 

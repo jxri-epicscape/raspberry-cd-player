@@ -4,20 +4,29 @@ input_handler.py — e4you Retro Fun (TAC-2) USB joystick driver.
 
 Physical layout
 ───────────────
-  BTN_SOUTH (button 0)  — main action button
-  BTN_EAST  (button 1)  — secondary / back button
-  ABS_X / ABS_Y         — joystick axes, range -127..127, flat ≈ 15
+  The TAC-2 has two physical fire buttons, but they are wired together and
+  send the SAME signal — electrically there is only ONE button. So we treat
+  every button index identically and distinguish actions by *how* it is
+  pressed (tap count / hold), not by *which* button.
+
+  ABS_X / ABS_Y — joystick axes, range -127..127, flat ≈ 15
 
 Event mapping
 ─────────────
-  Joystick  UP    → InputEvent.UP
-  Joystick  DOWN  → InputEvent.DOWN
-  Joystick  LEFT  → InputEvent.LEFT
-  Joystick  RIGHT → InputEvent.RIGHT
+  Joystick  UP / DOWN / LEFT / RIGHT → the matching InputEvent
 
-  BTN_SOUTH short press  → InputEvent.FIRE
-  BTN_SOUTH long  press  → InputEvent.BACK
-  BTN_EAST  press        → InputEvent.BACK   (shortcut, no long-press needed)
+  Button  1 short tap     → InputEvent.FIRE      (select / play-pause)
+  Button  2 quick taps    → InputEvent.EJECT     (global, any screen)
+  Button  3 quick taps    → InputEvent.SHUTDOWN  (global, any screen)
+  Button  long press      → InputEvent.BACK
+
+  Tap counting is blind-friendly: on a headless unit you can count taps by
+  feel, unlike a timed hold whose progress you cannot see. The cost is that a
+  single tap is deferred by MULTI_TAP_WINDOW (~0.3 s) while we wait to see
+  whether more taps follow — imperceptible for menu/play-pause use.
+
+  Keyboard input (VNC / noVNC viewers, who DO have the screen) stays
+  immediate and still uses the on-screen menus for eject / power.
 
 Hat-motion (D-pad style) is also supported as a fallback.
 """
@@ -32,19 +41,22 @@ import pygame
 log = logging.getLogger("input")
 
 # ── Tuning ────────────────────────────────────────────────────────────────────
-LONG_PRESS_THRESHOLD = 0.8   # seconds to trigger BACK from BTN_SOUTH
+LONG_PRESS_THRESHOLD = 0.8   # seconds held → BACK (instead of counting as a tap)
+MULTI_TAP_WINDOW     = 0.30  # max gap between taps; also the single-tap resolve delay
 AXIS_THRESHOLD       = 0.35  # normalised, device range is -1.0..1.0
 AXIS_RELEASE_ZONE    = 0.15  # below this the axis is considered centred
 AXIS_DEBOUNCE        = 0.25  # minimum seconds between two events on the same axis
 
 
 class InputEvent(Enum):
-    UP    = auto()
-    DOWN  = auto()
-    LEFT  = auto()
-    RIGHT = auto()
-    FIRE  = auto()
-    BACK  = auto()
+    UP       = auto()
+    DOWN     = auto()
+    LEFT     = auto()
+    RIGHT    = auto()
+    FIRE     = auto()
+    BACK     = auto()
+    EJECT    = auto()   # 2 quick taps — global
+    SHUTDOWN = auto()   # 3 quick taps — global
 
 
 class InputHandler:
@@ -59,8 +71,13 @@ class InputHandler:
         self._axis_locked:    dict[int, bool]  = {}
         self._axis_last_time: dict[int, float] = {}
 
-        # Button 0 long-press tracking
-        self._btn0_down_at: Optional[float] = None
+        # Button press tracking (any index — the TAC-2 buttons are one signal).
+        # _btn_down_at: when the current press started (for long-press → BACK).
+        # _tap_count / _last_release_at: accumulate quick taps; poll() resolves
+        # them into FIRE (1) / EJECT (2) / SHUTDOWN (3) once no more taps follow.
+        self._btn_down_at:    Optional[float] = None
+        self._tap_count:      int   = 0
+        self._last_release_at: float = 0.0
 
     # ── Hotplug helpers ───────────────────────────────────────────────────────
     def _add_joystick(self, device_index: int):
@@ -111,19 +128,13 @@ class InputHandler:
         if et == pygame.KEYDOWN:
             return self._handle_key(event.key)
 
-        # ── Buttons ───────────────────────────────────────────────────────────
+        # ── Buttons (any index — the TAC-2's buttons share one signal) ────────
         if et == pygame.JOYBUTTONDOWN:
-            if event.button == 0:
-                self._btn0_down_at = time.monotonic()
-            elif event.button == 1:
-                # BTN_EAST fires BACK immediately on press
-                return InputEvent.BACK
+            self._btn_down_at = time.monotonic()
             return None
 
         if et == pygame.JOYBUTTONUP:
-            if event.button == 0:
-                return self._resolve_btn0()
-            return None
+            return self._resolve_button()
 
         # ── Analogue axes ─────────────────────────────────────────────────────
         if et == pygame.JOYAXISMOTION:
@@ -152,12 +163,43 @@ class InputHandler:
             return InputEvent.BACK
         return None
 
-    def _resolve_btn0(self) -> InputEvent:
-        held = 0.0
-        if self._btn0_down_at is not None:
-            held = time.monotonic() - self._btn0_down_at
-        self._btn0_down_at = None
-        return InputEvent.BACK if held >= LONG_PRESS_THRESHOLD else InputEvent.FIRE
+    def _resolve_button(self) -> Optional[InputEvent]:
+        """Called on button release. A long hold is BACK immediately; a short
+        tap is accumulated and resolved later by poll() (see below)."""
+        now = time.monotonic()
+        held = now - self._btn_down_at if self._btn_down_at is not None else 0.0
+        self._btn_down_at = None
+
+        if held >= LONG_PRESS_THRESHOLD:
+            self._tap_count = 0          # a hold is not part of a tap sequence
+            return InputEvent.BACK
+
+        # Short tap — count it and wait (via poll) for any follow-up taps.
+        self._tap_count += 1
+        self._last_release_at = now
+        return None
+
+    def poll(self) -> Optional[InputEvent]:
+        """Call once per frame. Resolves an accumulated tap sequence once
+        MULTI_TAP_WINDOW has elapsed with no further taps:
+            1 tap → FIRE   2 taps → EJECT   3 taps → SHUTDOWN
+        Four or more taps resolve to nothing (treated as an accidental mash,
+        so a fumbled gesture never powers the unit off)."""
+        if self._tap_count == 0:
+            return None
+        if time.monotonic() - self._last_release_at < MULTI_TAP_WINDOW:
+            return None
+
+        count = self._tap_count
+        self._tap_count = 0
+        if count == 1:
+            return InputEvent.FIRE
+        if count == 2:
+            return InputEvent.EJECT
+        if count == 3:
+            return InputEvent.SHUTDOWN
+        log.debug("Ignoring %d-tap burst", count)
+        return None
 
     def _handle_axis(self, axis: int, value: float) -> Optional[InputEvent]:
         now = time.monotonic()

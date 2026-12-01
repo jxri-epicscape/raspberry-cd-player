@@ -18,7 +18,10 @@ system. The code runs on the Pi; it is edited on Windows and deployed over SSH.
   (A 480×800 portrait HDMI panel + `display_rotate=1` + `kmsdrm` was the earlier setup.)
 - **CD drive:** currently an **Apple USB SuperDrive** (05ac:1500) at `/dev/sr0` → `/dev/cdrom`.
   (An ASUS SDRW-08D2S-U was the earlier drive.) See **Known quirks** — the SuperDrive is finicky.
-- **Input:** STMicroelectronics "e4you Retro Fun" USB joystick (2 axes, 2 buttons).
+- **Input:** STMicroelectronics "e4you Retro Fun" (TAC-2) USB joystick (2 axes, 2 buttons).
+  **The two fire buttons are wired together and send the SAME signal — electrically there is
+  only ONE button.** Actions are therefore distinguished by tap count / hold, not by which
+  button (see **Joystick input scheme**). (The device even enumerates twice as `index=0`.)
 
 ## Where the code lives
 - On the Pi: **`/opt/musicplayer/`** (owned `jxri:jxri`, runs as user `jxri`).
@@ -32,7 +35,7 @@ system. The code runs on the Pi; it is edited on Windows and deployed over SSH.
 | `player.py` | Talks to MPV over a Unix IPC socket (JSON). Loads the CD **once** as `cdda:///dev/cdrom`; tracks = chapters. |
 | `cd_handler.py` | Drive I/O: disc presence (`CDROM_DRIVE_STATUS` ioctl), TOC/disc-id, eject, speed, **SuperDrive `wake()`** (`sg_raw EA…`). |
 | `ui.py` | pygame rendering (pixel UI, album art, progress bar, play/pause). |
-| `input_handler.py` | Joystick → `InputEvent` (UP/DOWN/LEFT/RIGHT/FIRE/BACK). Axis lock + debounce. |
+| `input_handler.py` | Joystick → `InputEvent`. One logical button, distinguished by tap count: **1 tap=FIRE, 2 taps=EJECT, 3 taps=SHUTDOWN, long-hold=BACK** (see **Joystick input scheme**). Axis lock + debounce; keyboard map for VNC. |
 | `metadata_manager.py` | MusicBrainz (no key) + Discogs (`DISCOGS_TOKEN`) lookup, SQLite cache, art fetch. |
 | `library_manager.py` | Browse the on-disk music library (`/home/music/music`). |
 | `stats_manager.py` | Logs plays to SQLite; powers "Music Wrapped". |
@@ -76,6 +79,21 @@ pygame UI runs as a Wayland client of **`labwc`**. Setup lives **on the Pi, not 
   keyboard-interactive); editor/ripper = `http://192.168.100.45:8080`. noVNC/wayvnc are unauthenticated on
   the LAN. Capture over SSH: `XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim /tmp/x.png`.
 - A physical HDMI monitor now works again too (real DRM output).
+
+## Joystick input scheme (blind-operable, for the headless unit)
+The TAC-2's two buttons share one signal, so `input_handler.py` treats every button index as
+one logical button and keys actions off **tap count / hold** — countable by feel with no screen:
+- **1 tap → FIRE** (select / play-pause). Deferred by `MULTI_TAP_WINDOW` (~0.30 s) while waiting
+  for follow-up taps, so a single tap has a small, deliberate latency.
+- **2 quick taps → EJECT** · **3 quick taps → SHUTDOWN** — both **global** (any state), so you
+  never have to navigate the menu blind. `≥4` taps do nothing (an accidental mash won't power off).
+- **long-hold (≥0.8 s) → BACK.**
+- **Shutdown has a ~4 s "tap to cancel" grace** (`_arm_shutdown`/`_check_shutdown` in `main.py`):
+  any input within the window aborts it — the blind safety net against an accidental triple-tap
+  powering off a box you'd have to physically reach to restart.
+- Tap gestures are resolved by `InputHandler.poll()`, called each frame in `run()`.
+- **VNC/noVNC keyboard stays immediate** (Enter=FIRE, Esc=BACK) and still uses the on-screen
+  `"Eject CD"` and `"Power…"` menu items — those paths are untouched.
 
 ## Services (systemd, all enabled)
 - **`mpv.service`** — headless MPV IPC daemon. HiFiBerry ALSA out, socket `/tmp/mpv_ipc.sock`, gapless.
