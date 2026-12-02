@@ -407,6 +407,8 @@ class MusicPlayer:
                 self._handle_input(InputEvent.DOWN)
             elif action == "prev":
                 self._handle_input(InputEvent.UP)
+            elif action == "stop":
+                self._handle_input(InputEvent.BACK)   # stop playback, leave screen
         except Exception as e:
             log.error("web cmd %s failed: %s", action, e)
 
