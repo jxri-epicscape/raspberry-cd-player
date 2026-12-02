@@ -239,7 +239,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.5 var(--font);
     <button class="sysbtn danger" id="power" title="Sammuta">⏻</button>
   </div>
   <nav class="tabs">
-    <a class="tab active">Näyttö</a>
+    <a class="tab active">Soitin</a>
     <a class="tab" id="cdme">cdme</a>
   </nav>
 </header>
